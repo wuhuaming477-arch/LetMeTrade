@@ -1,0 +1,62 @@
+{
+  "capital": 100000,
+  "watchlist": [
+    "600519",
+    "300750",
+    "601318",
+    "000858",
+    "002594",
+    "600036",
+    "601899",
+    "688981"
+  ],
+  "basket": [
+    "588000",
+    "512480",
+    "688981",
+    "688041",
+    "688256",
+    "002371"
+  ],
+  "indices": [
+    "sh000001",
+    "sz399001",
+    "sz399006",
+    "sh000300",
+    "sh000905",
+    "sh000688"
+  ],
+  "cache_ttl": {
+    "quote": 30,
+    "daily": 600,
+    "minute": 300,
+    "breadth": 600
+  },
+  "risk": {
+    "short_max_pct": 15,
+    "mid_max_pct": 25,
+    "long_max_pct": 30,
+    "cash_min_pct": 30,
+    "short_risk_pct": 1.0,
+    "mid_risk_pct": 3.0
+  },
+  "mail": {
+    "subject_prefix": "【A股三周期】"
+  },
+  "schedule": {
+    "times": [
+      "09:00",
+      "12:45"
+    ],
+    "weekdays": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ]
+  },
+  "ai": {
+    "model": "gpt-4o-mini"
+  }
+}

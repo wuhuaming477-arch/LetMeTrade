@@ -1,0 +1,8 @@
+.env
+cache/
+state/
+logs/
+outbox/
+memory/history/
+__pycache__/
+*.pyc

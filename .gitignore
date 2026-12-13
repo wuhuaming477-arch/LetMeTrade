@@ -1,0 +1,16 @@
+# 密钥：任何真实凭据都不得进入仓库
+.env
+*.env
+!.env.example
+**/.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 系统文件
+Thumbs.db
+desktop.ini
+.DS_Store

@@ -1,0 +1,240 @@
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261207_0900.html
+标题: 【比特币日内指令】2026-12-07 空仓
+邮件: 已发送
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261208_0900.html
+标题: 【比特币日内指令】2026-12-08 空仓
+邮件: 已发送
+方向: FLAT  来源: rule(fallback)  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261209_0900.html
+标题: 【比特币日内指令】2026-12-09 空仓
+邮件: 已发送
+方向: SHORT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261211_0420.html
+标题: 【比特币日内指令】2026-12-11 做空 47562.37~47888.26 5x
+邮件: 已发送
+方向: SHORT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261211_0900.html
+标题: 【比特币日内指令】2026-12-11 做空 47300.0~47700.0 5x
+邮件: 已发送
+[AI] primary(gemini-3.5-flash-lite) HTTP 503: [{
+  "error": {
+    "code": 503,
+    "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+    "status": "UNAVAILABLE"
+  }
+}
+] → 4s 后重试 (1/2)
+[AI] primary(gemini-3.5-flash-lite) HTTP 503: [{
+  "error": {
+    "code": 503,
+    "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+    "status": "UNAVAILABLE"
+  }
+}
+] → 8s 后重试 (2/2)
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_0101.html
+标题: 【比特币日内指令】2026-12-12 01:01 空仓
+邮件: 已发送
+[AI] primary(gemini-3.5-flash-lite) HTTP 503: [{
+  "error": {
+    "code": 503,
+    "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+    "status": "UNAVAILABLE"
+  }
+}
+] → 4s 后重试 (1/2)
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_0200.html
+标题: 【比特币日内指令】2026-12-12 02:00 空仓
+邮件: 已发送
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_0301.html
+标题: 【比特币日内指令】2026-12-12 03:01 空仓
+邮件: 已发送
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_0400.html
+标题: 【比特币日内指令】2026-12-12 04:00 空仓
+邮件: 已发送
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_0500.html
+标题: 【比特币日内指令】2026-12-12 05:00 空仓
+邮件: 已发送
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_0600.html
+标题: 【比特币日内指令】2026-12-12 06:00 空仓
+邮件: 已发送
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_0700.html
+标题: 【比特币日内指令】2026-12-12 07:00 空仓
+邮件: 已发送
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_0800.html
+标题: 【比特币日内指令】2026-12-12 08:00 空仓
+邮件: 已发送
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_0900.html
+标题: 【比特币日内指令】2026-12-12 09:00 空仓
+邮件: 已发送
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_1000.html
+标题: 【比特币日内指令】2026-12-12 10:00 空仓
+邮件: 已发送
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_1100.html
+标题: 【比特币日内指令】2026-12-12 11:00 空仓
+邮件: 已发送
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_1200.html
+标题: 【比特币日内指令】2026-12-12 12:00 空仓
+邮件: 已发送
+[AI] primary(gemini-3.5-flash-lite) HTTP 503: [{
+  "error": {
+    "code": 503,
+    "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+    "status": "UNAVAILABLE"
+  }
+}
+] → 4s 后重试 (1/2)
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_1902.html
+标题: 【比特币日内指令】2026-12-12 19:02 空仓
+邮件: 已发送
+[AI] primary(gemini-3.5-flash-lite) HTTP 503: [{
+  "error": {
+    "code": 503,
+    "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+    "status": "UNAVAILABLE"
+  }
+}
+] → 4s 后重试 (1/2)
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_2000.html
+标题: 【比特币日内指令】2026-12-12 20:00 空仓
+邮件: 已发送
+[AI] primary(gemini-3.5-flash-lite) HTTP 503: [{
+  "error": {
+    "code": 503,
+    "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+    "status": "UNAVAILABLE"
+  }
+}
+] → 4s 后重试 (1/2)
+[AI] primary(gemini-3.5-flash-lite) HTTP 503: [{
+  "error": {
+    "code": 503,
+    "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+    "status": "UNAVAILABLE"
+  }
+}
+] → 8s 后重试 (2/2)
+方向: SHORT  来源: rule(fallback)  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_2101.html
+标题: 【比特币日内指令】2026-12-12 21:01 做空 47703.13~47828.33 5x
+邮件: 已发送
+方向: SHORT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_2200.html
+标题: 【比特币日内指令】2026-12-12 22:00 做空 47703.13~47849.65 5x
+邮件: 已发送
+方向: FLAT  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261212_2301.html
+标题: 【比特币日内指令】2026-12-12 23:01 空仓
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 1 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_0001.html
+标题: 【比特币日内指令】2026-12-13 00:01 做多 47750.0~48096.13 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_0101.html
+标题: 【比特币日内指令】2026-12-13 01:01 做多 47750.0~48050.0 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_0200.html
+标题: 【比特币日内指令】2026-12-13 02:00 做多 47700.0~48050.0 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_0300.html
+标题: 【比特币日内指令】2026-12-13 03:00 做多 47500.0~47750.0 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_0400.html
+标题: 【比特币日内指令】2026-12-13 04:00 做多 47500.0~47800.0 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_0500.html
+标题: 【比特币日内指令】2026-12-13 05:00 做多 47500.0~47850.0 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_0600.html
+标题: 【比特币日内指令】2026-12-13 06:00 做多 47750.0~48050.0 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_0700.html
+标题: 【比特币日内指令】2026-12-13 07:00 做多 47750.0~48050.0 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_0800.html
+标题: 【比特币日内指令】2026-12-13 08:00 做多 47300.0~47630.92 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_0901.html
+标题: 【比特币日内指令】2026-12-13 09:01 做多 47300.0~47742.94 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_1000.html
+标题: 【比特币日内指令】2026-12-13 10:00 做多 47500.0~47885.56 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_1100.html
+标题: 【比特币日内指令】2026-12-13 11:00 做多 47500.0~47949.99 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_1200.html
+标题: 【比特币日内指令】2026-12-13 12:00 做多 47500.0~47970.32 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_1301.html
+标题: 【比特币日内指令】2026-12-13 13:01 做多 47750.0~48100.0 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_1400.html
+标题: 【比特币日内指令】2026-12-13 14:00 做多 48100.0~48440.78 5x
+邮件: 已发送
+[AI] primary(gemini-3.5-flash-lite) HTTP 503: [{
+  "error": {
+    "code": 503,
+    "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+    "status": "UNAVAILABLE"
+  }
+}
+] → 4s 后重试 (1/2)
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_1501.html
+标题: 【比特币日内指令】2026-12-13 15:01 做多 48100.0~48440.0 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_1601.html
+标题: 【比特币日内指令】2026-12-13 16:01 做多 48300.0~48639.36 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_1700.html
+标题: 【比特币日内指令】2026-12-13 17:00 做多 48100.0~48450.0 5x
+邮件: 已发送
+[AI] primary(gemini-3.5-flash-lite) HTTP 503: [{
+  "error": {
+    "code": 503,
+    "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+    "status": "UNAVAILABLE"
+  }
+}
+] → 4s 后重试 (1/2)
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_1801.html
+标题: 【比特币日内指令】2026-12-13 18:01 做多 47750.0~48205.51 5x
+邮件: 已发送
+方向: LONG  来源: ai:gemini-3.5-flash-lite  结算: 0 笔
+报告: C:\Users\14583\Desktop\project\btc\outbox\btc_20261213_1900.html
+标题: 【比特币日内指令】2026-12-13 19:00 做多 47300.0~47700.0 5x
+邮件: 已发送

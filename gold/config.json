@@ -1,0 +1,15 @@
+{
+  "risk_budget_pct": 0.5,
+  "max_leverage": 20,
+  "min_rr": 1.2,
+  "max_stop_pct": 3.0,
+  "mail": {
+    "subject_prefix": "【黄金日内指令】"
+  },
+  "schedule": {
+    "daily_time": "09:00",
+    "weekdays": [1, 2, 3, 4, 5],
+    "review_time": "10:00",
+    "review_weekday": "SUN"
+  }
+}
