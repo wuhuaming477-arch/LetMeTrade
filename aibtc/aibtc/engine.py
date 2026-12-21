@@ -180,6 +180,15 @@ def run(use_mail: bool = True, use_ai: bool = True, force: bool = False) -> dict
 
 def _run_inner(cfg: dict, use_mail: bool, use_ai: bool, force: bool) -> dict:
     now = dt.datetime.now()
+    # 先与交易所核对遗留的 Maker 挂单记录，避免过期记录卡住选币/误以为仍有挂单。
+    try:
+        _ex0 = exchange.create()
+        if _ex0.configured:
+            _pev = broker_mod.reconcile_pending(_ex0, cfg)
+            if _pev:
+                _log(f"pending reconcile: {_pev.get('type')} {_pev.get('detail')}")
+    except Exception as e:
+        _log(f"pending reconcile failed: {e}")
     # If local state has an open position or pending entry, manage that symbol first (do not orphan it).
     try:
         import json as _json

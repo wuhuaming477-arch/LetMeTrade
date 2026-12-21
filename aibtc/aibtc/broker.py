@@ -94,8 +94,16 @@ class Broker:
                 events.append({"type": "pending_canceled",
                                "detail": f"Maker 挂单已失效（{status}）"})
             elif status == "FILLED" and filled > 0:
-                events.append({"type": "pending_filled_wait",
-                               "detail": "挂单已成交，等待交易所持仓同步"})
+                # 挂单已成交但交易所已无持仓（成交后又被止盈/止损/手动平掉）：
+                # 补记交易并清掉本地挂单，否则记录会永远卡住。
+                rec = reconcile_pending(self.ex, self.cfg, read_only=read_only)
+                if rec and rec.get("type") == "pending_filled_closed":
+                    events.append({"type": "closed", "reason": "挂单成交后仓位已平",
+                                   "trade": rec.get("trade")})
+                    pending = None
+                else:
+                    events.append({"type": "pending_filled_wait",
+                                   "detail": "挂单已成交，等待交易所持仓同步"})
             else:
                 events.append({"type": "pending_open",
                                "detail": f"Maker 挂单等待成交 @{pending.get('limit_px')}"})
@@ -270,7 +278,8 @@ class Broker:
             pass
         return "交易所已平仓（外部/触发）"
 
-    def _record_close(self, local: dict, reason: str, exit_px: float) -> dict:
+    def _record_close(self, local: dict, reason: str, exit_px: float,
+                      clear_pos: bool = True) -> dict:
         side = local.get("side")
         qty = float(local.get("qty") or 0)
         entry = float(local.get("entry") or 0)
@@ -286,6 +295,9 @@ class Broker:
                 fee_fill = sum(float(r.get("commission") or 0) for r in rows)
                 if abs(pnl_fill) > 0 or abs(fee_fill) > 0:
                     pnl, fees = pnl_fill, fee_fill
+                last_px = float(max(rows, key=lambda r: int(r.get("ts") or 0)).get("price") or 0)
+                if last_px > 0:
+                    exit_px = last_px
         except Exception:
             pass
 
@@ -322,7 +334,8 @@ class Broker:
             "symbol": self.symbol,
         }
         ledger.record_trade(rec)
-        ledger.clear_position()
+        if clear_pos:
+            ledger.clear_position()
         try:
             day = ledger.load_day()
             day["realized_pnl"] = round(float(day.get("realized_pnl") or 0) + pnl, 4)
@@ -963,3 +976,77 @@ def connect() -> tuple[object, Broker]:
     broker = Broker(ex, cfg)
     broker.dual = ex.dual_side()
     return ex, broker
+
+
+def reconcile_pending(ex, cfg: dict | None = None, read_only: bool = False) -> dict | None:
+    """核对本地 Maker 挂单记录与交易所真实状态（与当前运行品种无关）。
+
+    - 挂单已撤/被拒/过期：清除本地记录
+    - 挂单已成交且仓位已平：按交易所成交记录补记盈亏，并清除本地记录
+    - 挂单已成交但仍有持仓：保留，交由该币种的 sync 接管
+    - 挂单仍在等待成交：保留
+    """
+    pending = ledger.load_pending()
+    if not pending:
+        return None
+    sym = config._norm_symbol(pending.get("symbol"))
+    oid = int(pending.get("order_id") or 0)
+    if not sym or not oid:
+        ledger.clear_pending()
+        return {"type": "pending_cleared", "detail": "挂单记录缺少币种/单号，已清除"}
+    cfg = cfg or config.load()
+    try:
+        st = ex.order_fill(sym, oid)
+    except Exception as e:
+        return {"type": "pending_unknown", "detail": f"{sym} 挂单状态查询失败，保留记录: {e}"}
+    status = str(st.get("status") or "UNKNOWN").upper()
+    filled = float(st.get("filled") or 0)
+
+    if status in ("CANCELED", "REJECTED", "EXPIRED"):
+        ledger.clear_pending()
+        return {"type": "pending_canceled", "detail": f"{sym} Maker 挂单已失效（{status}），本地记录已清除"}
+
+    if status == "FILLED" or filled > 0:
+        try:
+            pos = ex.position(sym)
+        except Exception:
+            pos = {"qty": 0}
+        if float(pos.get("qty") or 0) > 0:
+            return {"type": "pending_filled_position_open", "symbol": sym,
+                    "detail": f"{sym} 挂单已成交且当前有持仓，等待同步接管"}
+        if read_only:
+            return {"type": "pending_filled_wait", "detail": f"{sym} 挂单已成交，仓位已平（只读模式不补记）"}
+        prev = config.symbol()
+        trade = None
+        try:
+            config.set_runtime_symbol(sym)
+            broker = Broker(ex, cfg, symbol=sym)
+            try:
+                broker.dual = ex.dual_side()
+            except Exception:
+                pass
+            local = {
+                "trade_id": pending.get("trade_id"),
+                "symbol": sym,
+                "side": pending.get("side"),
+                "qty": float(pending.get("qty") or filled or 0),
+                "entry": float(pending.get("limit_px") or pending.get("entry") or 0),
+                "opened_ms": int(pending.get("opened_ms") or 0),
+                "opened_at": pending.get("opened_at"),
+                "stop": pending.get("stop"), "tp": pending.get("tp"),
+                "leverage": int(pending.get("leverage") or 1),
+                "risk_usdt": pending.get("risk_usdt"),
+                "open_reason": pending.get("open_reason") or "maker entry",
+            }
+            exit_px = float(st.get("avg_price") or pending.get("limit_px") or 0)
+            trade = broker._record_close(local, "开仓挂单成交后已在交易所平仓（止盈/止损/手动）",
+                                         exit_px, clear_pos=False)
+            detail = f"{sym} 挂单已成交且仓位已平，已补记交易盈亏 {trade.get('pnl_usdt')} USDT"
+        except Exception as e:
+            detail = f"{sym} 挂单已成交且仓位已平，补记交易失败: {e}"
+        finally:
+            config.set_runtime_symbol(prev)
+        ledger.clear_pending()
+        return {"type": "pending_filled_closed", "detail": detail, "trade": trade}
+
+    return {"type": "pending_open", "detail": f"{sym} Maker 挂单仍在等待成交 @{pending.get('limit_px')}"}

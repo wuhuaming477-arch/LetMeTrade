@@ -346,6 +346,33 @@ def cmd_multi(args) -> int:
     return cmd_multi_status(args)
 
 
+def cmd_pending(args) -> int:
+    if args.clear:
+        ledger.clear_pending()
+        print("已清除本地挂单记录")
+        return 0
+    pend = ledger.load_pending()
+    if not pend:
+        print("无本地挂单记录")
+        return 0
+    if args.check:
+        try:
+            ex, _ = broker_mod.connect()
+        except Exception as e:
+            print(str(e))
+            return 2
+        ev = broker_mod.reconcile_pending(ex)
+        if ev:
+            print(ev.get("detail") or ev.get("type"))
+            if args.json:
+                _out(ev)
+        else:
+            print("无本地挂单记录")
+        return 0
+    print(json.dumps(pend, ensure_ascii=False, indent=2, default=str))
+    return 0
+
+
 def cmd_config(args) -> int:
     cfg = config.load()
     bkey, bsecret = config.binance_creds()
@@ -436,6 +463,12 @@ def build_parser():
 
     s = sub.add_parser("sources", help="行情/新闻数据源存活检查")
     s.set_defaults(func=cmd_sources)
+
+    s = sub.add_parser("pending", help="查看/核对/清除本地 Maker 挂单记录")
+    s.add_argument("--check", action="store_true", help="与交易所核对状态并自动清理")
+    s.add_argument("--clear", action="store_true", help="直接清除本地记录")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_pending)
 
     s = sub.add_parser("config", help="查看配置与密钥就绪状态（不显示密钥）")
     s.set_defaults(func=cmd_config)

@@ -2,6 +2,7 @@
 
 基于 OKX / Binance USDT-M 永续合约的 AI 自动交易系统：对账 → 快照 → AI 决策 → 风控校验 → 下单/平仓/反手 → 落账 → 邮件报告。
 支持两种运行模式：**激进高频（aggressive）** 与 **平稳小时（steady）**，由 `.env` 的 `TRADING_MODE` 一个开关切换，邮件网页里会显示当前模式与全部生效参数。
+支持**多币种并行持仓**：自动筛选高流动性、高波动的 USDT 永续合约，同时管理多个仓位。
 
 ## 目录结构
 
@@ -49,6 +50,49 @@ AGG_ARBITRAGE=1           # 套利类操作提示
 
 激进风险数值可用 `.env` 覆盖：`AGG_RISK_PCT`、`AGG_MAX_RISK_PCT`、`AGG_MAX_LEVERAGE`、`AGG_MIN_STOP_PCT`、`AGG_MAX_STOP_PCT`、`AGG_MIN_RR`、`AGG_MAX_NOTIONAL_PCT`、`AGG_DAILY_LOSS_LIMIT_PCT`、`AGG_MAX_TRADES_PER_DAY`、`AGG_COOLDOWN_MIN`。默认不开模拟盘：如需只读验证，设置 `DRY_RUN=1` 或 `OKX_DEMO=1`。
 
+## 多币种并行交易
+
+开启后每轮会**自动从全市场筛选**流动性高、波动大的 USDT 永续合约，对选中的每个币种依次执行完整交易循环（对账 → 决策 → 风控 → 下单），可同时持有多个币种的仓位。
+
+**筛选逻辑**（`universe.py`）：取交易所 24h 异动榜 → 过滤最小成交额与最小涨跌幅 → 按 `√成交额 + |涨跌幅|×8 + 涨幅×1.5` 评分排序 → 取前 `max_positions` 个。单币种数据源不可用时自动跳过，不中断整轮运行。
+
+**配置**（`config.json`）：
+
+```json
+"multi_symbol": {
+  "enabled": true,          // 开关
+  "max_positions": 3,       // 最多同时交易的币种数
+  "min_quote_volume": 5000000,  // 最小 24h 成交额（USDT）
+  "min_change_pct": 0.8,     // 最小 24h 涨跌幅（%）
+  "candidate_limit": 6
+}
+```
+
+**命令**：
+
+```bat
+python -m aibtc multi --enable          :: 启用（写回 config.json）
+python -m aibtc multi --disable         :: 禁用
+python -m aibtc multi --status          :: 查看状态
+```
+
+支持任意 `*USDT` 永续（BTC/ETH/DOGE/SOL/ADA/DOT 等已预置外部行情映射，其余自动推导）。
+
+## Maker 挂单自动核对
+
+本地 Maker 挂单记录（`state/pending.json`）每轮运行开始时都会与交易所真实状态核对，**与当前运行币种无关**：
+
+- 挂单已撤/被拒/过期 → 自动清除本地记录
+- 挂单已成交且仓位已平 → 按交易所成交记录补记盈亏入账本，并清除记录
+- 挂单已成交但仍有持仓 → 保留，由该币种的同步流程接管
+- 挂单仍在等待成交 → 保留
+
+```bat
+python -m aibtc pending              :: 查看本地挂单记录
+python -m aibtc pending --check      :: 与交易所核对并自动清理
+python -m aibtc pending --clear      :: 强制清除本地记录
+```
+
 ## 常用命令
 
 在本目录执行（Python 路径见 `.cmd` 文件）：
@@ -62,6 +106,8 @@ python -m aibtc memory              :: 查看当前注入提示词的记忆
 python -m aibtc history --trades    :: 查看已平仓成交记录
 python -m aibtc weekly --mail       :: 生成近 7 天周报并归并记忆
 python -m aibtc macro --json        :: 查看当天宏观简报（--refresh 强制刷新）
+python -m aibtc multi --status      :: 多币种模式状态
+python -m aibtc pending --check     :: 核对/清理本地挂单记录
 python -m aibtc config              :: 查看配置与密钥是否就绪（不显示密钥）
 python -m aibtc ai test             :: 测试 AI 主/备通道
 ```
