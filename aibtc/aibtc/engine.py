@@ -198,92 +198,326 @@ def _run_inner(cfg: dict, use_mail: bool, use_ai: bool, force: bool) -> dict:
                 cfg["symbol"] = _pendsym
     except Exception:
         pass
-    ex = exchange.create()
-    has_keys = ex.configured
-    trading = has_keys and bool(cfg["execution"].get("live", True)) and not config.env_bool("DRY_RUN")
-    account, position, local, sync_events = {}, {"side": "FLAT", "qty": 0}, None, []
-    broker = None
 
-    # Daily self-tuning of trading env params based on win rate / PnL.
-    tune_result = None
-    try:
-        from . import tuner as _tuner
-        tune_result = _tuner.tune()
-        if tune_result and not tune_result.get("skipped"):
-            _log(f"tuner: mode={tune_result.get('mode')} changed={len((tune_result.get('changed') or {}))}")
-            # reload config so tuned env applies this run
-            cfg = config.load()
-            mode = config.trading_mode(cfg)
+    # Determine which symbols to trade
+    multi_cfg = config.load().get("multi_symbol", {})
+    multi_enabled = bool(cfg.get("multi_symbol", {}).get("enabled", False) and multi_cfg.get("enabled", False))
+    
+    if multi_enabled:
+        # Multi-symbol mode: get all selected symbols
+        ex = exchange.create()
+        has_keys = ex.configured
+        trading = has_keys and bool(cfg["execution"].get("live", True)) and not config.env_bool("DRY_RUN")
+        
+        # Pick symbols for this run
+        pick_result = universe.pick(ex, cfg)
+        selected_symbols = pick_result.get("selected", [config.symbol()])
+        
+        # If current position exists, ensure it's included
+        try:
+            import json as _json
+            _pp = config.ROOT / "state" / "position.json"
+            if _pp.exists():
+                _pl = _json.loads(_pp.read_text(encoding="utf-8"))
+                _psym = config._norm_symbol(_pl.get("symbol"))
+                if _psym and float(_pl.get("qty") or 0) > 0 and _psym not in selected_symbols:
+                    selected_symbols.insert(0, _psym)
+        except Exception:
+            pass
+        
+        account, position, local, sync_events = {}, {}, None, []
+        broker = None
+        
+        # Process each selected symbol
+        all_results = []
+        for sym in selected_symbols:
+            # Set runtime symbol for this iteration
+            config.set_runtime_symbol(sym)
+            cfg["symbol"] = sym
+
+            # Pre-check data availability; skip symbols with no usable data
+            # instead of aborting the whole multi-symbol run.
+            try:
+                datasource.quote(sym)
+                datasource.bars("15m", 60, symbol=sym)
+                datasource.bars("1h", 60, symbol=sym)
+            except Exception as e:
+                _log(f"multi: skip {sym} ({e})")
+                all_results.append({"symbol": sym, "skipped": True,
+                                    "reason": f"data unavailable: {e}"[:200]})
+                continue
+
+
+            # Initialize per-symbol state
+            sym_has_keys = has_keys
+            sym_account, sym_position, sym_local, sym_sync_events = {}, {"side": "FLAT", "qty": 0}, None, []
+            sym_broker = None
+            
+            # Daily self-tuning of trading env params based on win rate / PnL.
+            tune_result = None
+            try:
+                from . import tuner as _tuner
+                tune_result = _tuner.tune()
+                if tune_result and not tune_result.get("skipped"):
+                    _log(f"tuner: mode={tune_result.get('mode')} changed={len((tune_result.get('changed') or {}))}")
+                    # reload config so tuned env applies this run
+                    cfg = config.load()
+                    mode = config.trading_mode(cfg)
+                    agg = config.is_aggressive(cfg)
+            except Exception as e:
+                _log(f"tuner failed: {e}")
+
+            if sym_has_keys:
+                sym_broker = broker_mod.Broker(ex, cfg, symbol=config.symbol())
+                sym_broker.dual = ex.dual_side()
+                sym_account = ex.account()
+                sym_sync = sym_broker.sync(read_only=not trading)
+                sym_position, sym_local, sym_sync_events = sym_sync["position"], sym_sync["local"], sym_sync["events"]
+                pending = sym_sync.get("pending")
+                _log(f"sync: pos {sym_position['side']} {sym_position['qty']} pending {bool(pending)} events {len(sym_sync_events)}")
+            else:
+                sym_position = {"side": "FLAT", "qty": 0}
+                sym_local = None
+                sym_sync_events = []
+
+            equity = float(sym_account.get("equity") or 0)
+            day = ledger.load_day()
+            if equity > 0:
+                day = ledger.day_start_equity(equity)
+            now_ms = int(now.timestamp() * 1000)
+
+            # Daily loss hard stop: close first, then still let AI analyze.
+            exec_result: dict = {"executed": False, "kind": "NOOP", "note": ""}
+            if trading and sym_broker:
+                if _daily_loss_hit(cfg, day, sym_position.get("unrealized")):
+                    if sym_position["side"] != "FLAT":
+                        exec_result = sym_broker.close_position("daily loss limit hit, force close")
+                        day = ledger.load_day()
+                        day["halted"] = True
+                        ledger.save_day(day)
+                        sym_sync = sym_broker.sync(read_only=not trading)
+                        sym_position, sym_local, sym_sync_events = sym_sync["position"], sym_sync["local"], sym_sync["events"]
+                    else:
+                        day["halted"] = True
+                        ledger.save_day(day)
+                        if ledger.load_pending():
+                            exec_result = sym_broker.cancel_pending("daily loss limit hit, cancel pending entry")
+                        else:
+                            exec_result = {"executed": False, "kind": "HALTED", "note": "daily loss limit hit"}
+
             agg = config.is_aggressive(cfg)
-    except Exception as e:
-        _log(f"tuner failed: {e}")
+            snap = snapshot(light=agg)
+            snap["position"] = sym_position
+            snap["account"] = sym_account
+            # Store universe info for this symbol
+            snap["universe"] = {"symbol": sym, "reason": "multi-mode", "candidates": []}
 
-    if has_keys:
-        broker = broker_mod.Broker(ex, cfg, symbol=config.symbol())
-        broker.dual = ex.dual_side()
-        account = ex.account()
-        sync = broker.sync(read_only=not trading)
-        position, local, sync_events = sync["position"], sync["local"], sync["events"]
-        pending = sync.get("pending")
-        _log(f"sync: pos {position['side']} {position['qty']} pending {bool(pending)} events {len(sync_events)}")
-        # Dynamic symbol selection (only when flat and no pending entry order).
-        snap_universe = {"symbol": config.symbol(), "reason": "not-picked", "candidates": []}
-        if pending:
-            snap_universe = {"symbol": config.symbol(), "reason": "keep-current-pending-order",
-                             "candidates": [], "selected": config.symbol()}
+            ctx = memory.load_context(cfg)
+            plan = prompt.decide(snap, cfg)
+            plan = prompt.sanitize(plan, snap, cfg)
+
+            # Dynamic compounding risk based on equity growth vs day-start baseline.
+            if plan.get("action") in ("LONG", "SHORT"):
+                try:
+                    plan["risk_pct"] = risk.compound_risk(
+                        float(plan.get("risk_pct") or cfg["risk"]["risk_pct_per_trade"]),
+                        equity, float(day.get("start_equity") or equity or 0),
+                        factor=1.0,
+                        cap=max(float(cfg["risk"]["risk_pct_per_trade"]), 1.0) * 2.5,
+                    )
+                except Exception:
+                    pass
+
+            # Hard gate before opening a new position.
+            if trading and sym_broker:
+                block = _open_block_reason(cfg, day, sym_position["side"], plan["action"],
+                                           plan.get("confidence") or 0, now_ms)
+                if block and _would_open(sym_position["side"], plan["action"]):
+                    exec_result = {"executed": False, "kind": "BLOCKED", "note": block}
+                else:
+                    mark = float(sym_position.get("mark") or snap["quote"]["price"])
+                    exec_result = sym_broker.execute(plan, equity, mark, sym_position["side"])
+
+            # After execution, refresh position for report/record.
+            if has_keys:
+                try:
+                    sync2 = ex.position(config.symbol())
+                    if sync2:
+                        sym_position = sync2
+                    sym_account = ex.account() or sym_account
+                except Exception:
+                    pass
+
+            # Persist day counters on successful open.
+            if exec_result.get("executed") and exec_result.get("kind") in ("OPEN", "REVERSE"):
+                day = ledger.load_day()
+                day["opens"] = int(day.get("opens") or 0) + 1
+                day["last_open_ts"] = int(time.time() * 1000)
+                if equity > 0 and not day.get("start_equity"):
+                    day["start_equity"] = equity
+                ledger.save_day(day)
+            # On close, store cooldown anchor.
+            if exec_result.get("executed") and exec_result.get("kind") in ("CLOSE", "REVERSE"):
+                day = ledger.load_day()
+                day["last_close_ts"] = int(time.time() * 1000)
+                # realized pnl tracked in ledger.record_trade; keep day file lightweight
+                ledger.save_day(day)
+
+            _record_decision(cfg, plan, exec_result, sym_position, sym_account, snap)
+
+            # Per-trade review (aggressive evolution): after a real close, review immediately.
+            review = None
+            trade = exec_result.get("trade") if isinstance(exec_result.get("trade"), dict) else None
+            if trade and exec_result.get("kind") in ("CLOSE", "REVERSE") and exec_result.get("executed"):
+                try:
+                    # attach symbol for memory review context
+                    trade.setdefault("symbol", config.symbol())
+                    review = memory.review_trade(trade, use_ai=use_ai)
+                    _log(f"trade review win_rate={((review.get('state') or {}).get('win_rate'))} src={review.get('source')}")  # noqa: E501
+                except Exception as e:
+                    review = {"error": str(e)}
+
+            # Render + send mail.
+            html_path = None
+            sent = False
+            mail_msg = ""
+            try:
+                html = report_html.render_trade(cfg, snap, plan, exec_result, sym_position, sym_account, day, ctx, review=review)
+                outbox = config.ROOT / "outbox"
+                outbox.mkdir(parents=True, exist_ok=True)
+                html_path = outbox / f"trade_{now:%Y%m%d_%H%M}.html"
+                html_path.write_text(html, encoding="utf-8")
+                if use_mail:
+                    subject = cfg["mail"]["subject_prefix"] + config.symbol() + " " + plan.get("action", "?")
+                    sent, mail_msg = mailer.send_html(subject, html)
+            except Exception as e:
+                mail_msg = f"report/mail failed: {e}"
+                _log(mail_msg)
+
+            _log(f"decision {plan.get('action')} exec {exec_result.get('kind')}/{exec_result.get('executed')} symbol {config.symbol()} pos {sym_position.get('side')} {sym_position.get('qty')} mail {sent}")
+            
+            all_results.append({
+                "symbol": sym,
+                "action": plan.get("action"),
+                "executed": bool(exec_result.get("executed")),
+                "exec_kind": exec_result.get("kind"),
+                "exec_note": exec_result.get("note"),
+                "position": sym_position,
+            })
+        
+        # Return combined results for all symbols
+        return {
+            "action": "MULTI",
+            "symbols": selected_symbols,
+            "results": all_results,
+            "error": None,
+        }
+    else:
+        # Single symbol mode - original logic
+        # If local state has an open position or pending entry, manage that symbol first (do not orphan it).
+        try:
+            import json as _json
+            _pp = config.ROOT / "state" / "position.json"
+            if _pp.exists():
+                _pl = _json.loads(_pp.read_text(encoding="utf-8"))
+                _psym = config._norm_symbol(_pl.get("symbol"))
+                if _psym and float(_pl.get("qty") or 0) > 0:
+                    config.set_runtime_symbol(_psym)
+                    cfg["symbol"] = _psym
+            _pend = ledger.load_pending()
+            if _pend:
+                _pendsym = config._norm_symbol(_pend.get("symbol"))
+                if _pendsym:
+                    config.set_runtime_symbol(_pendsym)
+                    cfg["symbol"] = _pendsym
+        except Exception:
+            pass
+        ex = exchange.create()
+        has_keys = ex.configured
+        trading = has_keys and bool(cfg["execution"].get("live", True)) and not config.env_bool("DRY_RUN")
+        account, position, local, sync_events = {}, {"side": "FLAT", "qty": 0}, None, []
+        broker = None
+
+        # Daily self-tuning of trading env params based on win rate / PnL.
+        tune_result = None
+        try:
+            from . import tuner as _tuner
+            tune_result = _tuner.tune()
+            if tune_result and not tune_result.get("skipped"):
+                _log(f"tuner: mode={tune_result.get('mode')} changed={len((tune_result.get('changed') or {}))}")
+                # reload config so tuned env applies this run
+                cfg = config.load()
+                mode = config.trading_mode(cfg)
+                agg = config.is_aggressive(cfg)
+        except Exception as e:
+            _log(f"tuner failed: {e}")
+
+        if has_keys:
             broker = broker_mod.Broker(ex, cfg, symbol=config.symbol())
             broker.dual = ex.dual_side()
-        else:
-          try:
-            pick = universe.pick(ex, cfg, current_symbol=config.symbol(), position_side=position.get("side", "FLAT"))
-            cands = [pick.get("symbol")] + [c.get("symbol") for c in (pick.get("candidates") or [])]
-            chosen = None
-            for cand in cands:
-                cand = config._norm_symbol(cand)
-                if not cand:
-                    continue
-                try:
-                    # validate data availability before switching
-                    config.set_runtime_symbol(cand)
-                    datasource.quote(cand)
-                    datasource.bars("15m", 60, symbol=cand)
-                    datasource.bars("1h", 60, symbol=cand)
-                    chosen = cand
-                    break
-                except Exception as e:
-                    _log(f"universe: skip {cand} ({e})")
-                    continue
-            cur = config._norm_symbol(pick.get("current") or config.symbol())
-            # restore then apply
-            # ensure we end on chosen or original
-            original = (local.get("symbol") if isinstance(local, dict) else None) or cfg.get("symbol") or "BTCUSDT"
-            original = config._norm_symbol(original) or "BTCUSDT"
-            target = chosen or original
-            if not chosen:
-                config.set_runtime_symbol(original)
-                target = original
-                pick["reason"] = (pick.get("reason") or "") + ";fallback-original-no-data"
-            if target != config.symbol():
-                config.set_runtime_symbol(target)
-            if target != (config._norm_symbol(cfg.get("symbol")) or original) and position.get("side", "FLAT") == "FLAT":
-                _log(f"universe: use {target} ({pick.get('reason','')})")
-                broker = broker_mod.Broker(ex, cfg, symbol=target)
+            account = ex.account()
+            sync = broker.sync(read_only=not trading)
+            position, local, sync_events = sync["position"], sync["local"], sync["events"]
+            pending = sync.get("pending")
+            _log(f"sync: pos {position['side']} {position['qty']} pending {bool(pending)} events {len(sync_events)}")
+            # Dynamic symbol selection (only when flat and no pending entry order).
+            snap_universe = {"symbol": config.symbol(), "reason": "not-picked", "candidates": []}
+            if pending:
+                snap_universe = {"symbol": config.symbol(), "reason": "keep-current-pending-order",
+                                 "candidates": [], "selected": config.symbol()}
+                broker = broker_mod.Broker(ex, cfg, symbol=config.symbol())
                 broker.dual = ex.dual_side()
-                sync = broker.sync(read_only=not trading)
-                position, local, sync_events = sync["position"], sync["local"], sync["events"]
-                pending = sync.get("pending")
             else:
-                # keep current but ensure broker matches
-                config.set_runtime_symbol(target)
-                broker = broker_mod.Broker(ex, cfg, symbol=target)
-            snap_universe = pick
-            snap_universe["selected"] = target
-          except Exception as e:
-            config.set_runtime_symbol(cfg.get("symbol") or "BTCUSDT")
-            broker = broker_mod.Broker(ex, cfg, symbol=config.symbol())
-            snap_universe = {"symbol": config.symbol(), "reason": f"pick_failed:{e}", "candidates": []}
-    else:
-        snap_universe = {"symbol": config.symbol(), "reason": "no-keys", "candidates": []}
+              try:
+                pick = universe.pick(ex, cfg, current_symbol=config.symbol(), position_side=position.get("side", "FLAT"))
+                cands = [pick.get("symbol")] + [c.get("symbol") for c in (pick.get("candidates") or [])]
+                chosen = None
+                for cand in cands:
+                    cand = config._norm_symbol(cand)
+                    if not cand:
+                        continue
+                    try:
+                        # validate data availability before switching
+                        config.set_runtime_symbol(cand)
+                        datasource.quote(cand)
+                        datasource.bars("15m", 60, symbol=cand)
+                        datasource.bars("1h", 60, symbol=cand)
+                        chosen = cand
+                        break
+                    except Exception as e:
+                        _log(f"universe: skip {cand} ({e})")
+                        continue
+                cur = config._norm_symbol(pick.get("current") or config.symbol())
+                # restore then apply
+                # ensure we end on chosen or original
+                original = (local.get("symbol") if isinstance(local, dict) else None) or cfg.get("symbol") or "BTCUSDT"
+                original = config._norm_symbol(original) or "BTCUSDT"
+                target = chosen or original
+                if not chosen:
+                    config.set_runtime_symbol(original)
+                    target = original
+                    pick["reason"] = (pick.get("reason") or "") + ";fallback-original-no-data"
+                if target != config.symbol():
+                    config.set_runtime_symbol(target)
+                if target != (config._norm_symbol(cfg.get("symbol")) or original) and position.get("side", "FLAT") == "FLAT":
+                    _log(f"universe: use {target} ({pick.get('reason','')})")
+                    broker = broker_mod.Broker(ex, cfg, symbol=target)
+                    broker.dual = ex.dual_side()
+                    sync = broker.sync(read_only=not trading)
+                    position, local, sync_events = sync["position"], sync["local"], sync["events"]
+                    pending = sync.get("pending")
+                else:
+                    # keep current but ensure broker matches
+                    config.set_runtime_symbol(target)
+                    broker = broker_mod.Broker(ex, cfg, symbol=target)
+                snap_universe = pick
+                snap_universe["selected"] = target
+              except Exception as e:
+                config.set_runtime_symbol(cfg.get("symbol") or "BTCUSDT")
+                broker = broker_mod.Broker(ex, cfg, symbol=config.symbol())
+                snap_universe = {"symbol": config.symbol(), "reason": f"pick_failed:{e}", "candidates": []}
+        else:
+            snap_universe = {"symbol": config.symbol(), "reason": "no-keys", "candidates": []}
 
     equity = float(account.get("equity") or 0)
     day = ledger.load_day()

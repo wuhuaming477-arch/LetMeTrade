@@ -28,13 +28,23 @@ def cmd_trade(args) -> int:
     if res.get("error"):
         print("运行失败: " + str(res["error"]))
         return 2
+    if res.get("action") == "MULTI":
+        print(f"多币种运行：{', '.join(res.get('symbols') or [])}")
+        for r in (res.get("results") or []):
+            if r.get("skipped"):
+                print(f"- {r.get('symbol')}: 跳过（{r.get('reason')}）")
+                continue
+            p = r.get("position") or {}
+            print(f"- {r.get('symbol')}: 决策 {r.get('action')}｜执行 {r.get('exec_kind')} "
+                  f"{r.get('exec_note') or ''}｜持仓 {p.get('side')} {p.get('qty')}")
+        return 0
     p = res.get("position") or {}
     print(f"决策 {res['action']}｜执行 {res.get('exec_kind')} {res.get('exec_note') or ''}")
     print(f"持仓 {p.get('side')} {p.get('qty')} 未实现 {p.get('unrealized')} USDT")
-    print(f"报告 {res['html']}")
-    print(f"标题 {res['subject']}")
+    print(f"报告 {res.get('html')}")
+    print(f"标题 {res.get('subject')}")
     if args.mail:
-        print("邮件: " + ("已发送" if res["sent"] else str(res.get("mail_message"))))
+        print("邮件: " + ("已发送" if res.get("sent") else str(res.get("mail_message"))))
     return 0
 
 
@@ -55,8 +65,15 @@ def cmd_weekly(args) -> int:
 
 def cmd_symbol(args) -> int:
     cur = config.symbol()
+    multi_cfg = config.load().get("multi_symbol", {})
+    multi_enabled = bool(multi_cfg.get("enabled", False))
     if not args.name:
-        print(f"当前品种 {cur}（{config.unit()}）｜可选 {' / '.join(config.SYMBOLS)}")
+        if multi_enabled:
+            print(f"多币种模式已启用，最大持仓 {multi_cfg.get('max_positions', 3)} 种")
+            print(f"当前活跃品种: {' / '.join(config.SYMBOLS)}")
+            print("使用 /symbol <name> 切换单个品种，或使用 /multi_status 查看全部状态")
+        else:
+            print(f"当前品种 {cur}（{config.unit()}）｜可选 {' / '.join(config.SYMBOLS)}")
         return 0
     pos = ledger.load_position()
     if pos and pos.get("side") in ("LONG", "SHORT") and not args.force:
@@ -281,6 +298,54 @@ def cmd_sources(args) -> int:
     return 0
 
 
+def cmd_multi_status(args) -> int:
+    cfg = config.load()
+    multi_cfg = cfg.get("multi_symbol", {})
+    multi_enabled = bool(multi_cfg.get("enabled", False))
+    max_pos = multi_cfg.get("max_positions", 3)
+    if not multi_enabled:
+        print("多币种模式未启用")
+        print("使用 config.json 启用: 将 multi_symbol.enabled 设为 true")
+        return 0
+    print(f"多币种模式: 已启用")
+    print(f"最大持仓数量: {max_pos}")
+    # Get selected symbols from last run
+    # Check state for positions
+    pos = ledger.load_position()
+    print(f"当前持仓: {pos}")
+    # Check decisions
+    decisions = ledger.recent_decisions(limit=10)
+    print(f"最近决策: {len(decisions)} 条")
+    # Show configured symbols
+    print(f"可用币种: {' / '.join(config.SYMBOLS)}")
+    return 0
+
+
+def cmd_multi(args) -> int:
+    cfg = config.load()
+    multi_cfg = cfg.get("multi_symbol", {})
+    
+    if args.enable:
+        multi_cfg["enabled"] = True
+        cfg["multi_symbol"] = multi_cfg
+        config.save(cfg)
+        print("多币种模式已启用")
+        return 0
+    
+    if args.disable:
+        multi_cfg["enabled"] = False
+        cfg["multi_symbol"] = multi_cfg
+        config.save(cfg)
+        print("多币种模式已禁用")
+        return 0
+    
+    if args.status:
+        return cmd_multi_status(args)
+    
+    # Default: show status
+    return cmd_multi_status(args)
+
+
 def cmd_config(args) -> int:
     cfg = config.load()
     bkey, bsecret = config.binance_creds()
@@ -324,6 +389,13 @@ def build_parser():
     s.add_argument("name", nargs="?", help="BTC / ETH / ETHUSDT")
     s.add_argument("--force", action="store_true", help="持仓中也强制切换")
     s.set_defaults(func=cmd_symbol)
+
+    s = sub.add_parser("multi", help="多币种模式管理（同时持仓多种高流动性/高波动币种）")
+    s.add_argument("--enable", action="store_true", help="启用多币种模式")
+    s.add_argument("--disable", action="store_true", help="禁用多币种模式")
+    s.add_argument("--max-positions", type=int, default=3, help="最大同时持仓数量")
+    s.add_argument("--status", action="store_true", help="查看多币种模式状态")
+    s.set_defaults(func=cmd_multi)
 
     s = sub.add_parser("status", help="查看交易所持仓、挂单、当日风控与近7天统计")
     s.add_argument("--json", action="store_true")

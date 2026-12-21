@@ -17,6 +17,13 @@ _ENV_LOADED = False
 DEFAULTS = {
     "exchange": "binance",
     "symbol": "BTCUSDT",
+    "multi_symbol": {
+        "enabled": False,
+        "max_positions": 3,
+        "min_quote_volume": 5_000_000,
+        "min_change_pct": 0.8,
+        "candidate_limit": 6,
+    },
     "risk": {
         "risk_pct_per_trade": 1.0,
         "max_leverage": 10,
@@ -253,6 +260,13 @@ def env_bool(name: str, default: bool = False) -> bool:
     return v in ("1", "true", "yes", "on")
 
 
+def save(cfg: dict) -> None:
+    """Save configuration to config.json file."""
+    CONFIG_PATH = config.ROOT / "config.json"
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def binance_creds() -> tuple[str, str]:
     return env("BINANCE_API_KEY"), env("BINANCE_API_SECRET")
 
@@ -264,11 +278,20 @@ def okx_creds() -> tuple[str, str, str]:
 # ---------------------------------------------------------------- 交易品种
 
 # 预置常用币种的外部行情映射；未列出的 USDT 永续也可交易（自动推导映射）。
+# 系统会自动筛选流动性高、波动大的币种进行交易
 SYMBOLS = {
     "BTCUSDT": {"unit": "BTC", "yahoo": "BTC-USD", "coinbase": "BTC-USD",
                 "htx": "btcusdt", "okx": "BTC-USDT"},
     "ETHUSDT": {"unit": "ETH", "yahoo": "ETH-USD", "coinbase": "ETH-USD",
                 "htx": "ethusdt", "okx": "ETH-USDT"},
+    "DOGEUSDT": {"unit": "DOGE", "yahoo": "DOGE-USD", "coinbase": "DOGE-USD",
+                 "htx": "dogusdt", "okx": "DOGE-USDT"},
+    "SOLUSDT": {"unit": "SOL", "yahoo": "SOL-USD", "coinbase": "SOL-USD",
+                "htx": "solusdt", "okx": "SOL-USDT"},
+    "ADAUSDT": {"unit": "ADA", "yahoo": "ADA-USD", "coinbase": "ADA-USD",
+                "htx": "adausdt", "okx": "ADA-USDT"},
+    "DOTUSDT": {"unit": "DOT", "yahoo": "DOT-USD", "coinbase": "DOT-USD",
+                "htx": "dotusdt", "okx": "DOT-USDT"},
 }
 
 _RUNTIME_SYMBOL: str | None = None

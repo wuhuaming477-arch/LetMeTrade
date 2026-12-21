@@ -30,6 +30,7 @@ class Broker:
         self.symbol = (symbol or config.symbol() or self.cfg.get("symbol") or "BTCUSDT").upper()
         self.cfg["symbol"] = self.symbol
         self.dual = False
+        self._symbol_history: list[str] = []
 
     # ------------------------------------------------------------ 公共
 

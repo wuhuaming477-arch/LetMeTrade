@@ -123,5 +123,12 @@
     "cache_ttl_sec": 180,
     "blacklist": [],
     "whitelist": []
+  },
+  "multi_symbol": {
+    "enabled": true,
+    "max_positions": 3,
+    "min_quote_volume": 5000000,
+    "min_change_pct": 0.8,
+    "candidate_limit": 6
   }
 }
