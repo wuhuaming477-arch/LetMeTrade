@@ -1,0 +1,119 @@
+{
+  "exchange": "okx",
+  "symbol": "ETHUSDT",
+  "risk": {
+    "risk_pct_per_trade": 2.0,
+    "max_leverage": 20,
+    "min_stop_pct": 0.25,
+    "max_stop_pct": 6.0,
+    "min_rr": 1.2,
+    "max_notional_pct": 600,
+    "daily_loss_limit_pct": 6.0,
+    "max_trades_per_day": 20,
+    "cooldown_min": 3
+  },
+  "execution": {
+    "live": true,
+    "margin_type": "CROSSED",
+    "working_type": "MARK_PRICE",
+    "protect_fail_close": true,
+    "entry_zone_tolerance_pct": 1.5,
+    "protect_update_min_pct": 0.3,
+    "entry_mode": "maker",
+    "maker_offset_pct": 0.05,
+    "maker_wait_sec": 40,
+    "maker_unfilled": "cancel",
+    "maker_reject_fallback": true
+  },
+  "ai": {
+    "recent_trades": 10,
+    "recent_decisions": 6,
+    "principles_chars": 1600,
+    "patterns_chars": 2600,
+    "lessons_chars": 1800,
+    "max_tokens": 2400
+  },
+  "macro": {
+    "enabled": true,
+    "ai_summary": true,
+    "summary_chars": 220,
+    "event_limit": 6,
+    "event_window_hours": 48
+  },
+  "context": {
+    "total_chars": 12000,
+    "macro_chars": 500,
+    "memory_chars": 2400,
+    "news_chars": 800,
+    "trades_chars": 600,
+    "decisions_chars": 450,
+    "market_chars": 5000
+  },
+  "context_aggressive": {
+    "total_chars": 5200,
+    "macro_chars": 340,
+    "memory_chars": 900,
+    "news_chars": 180,
+    "trades_chars": 300,
+    "decisions_chars": 240,
+    "events_chars": 240
+  },
+  "mail": {
+    "subject_prefix": "【AI自动交易】",
+    "display_name": "AI自动交易"
+  },
+  "aggressive": {
+    "risk": {
+      "risk_pct_per_trade": 2.5,
+      "max_risk_pct": 5.0,
+      "max_leverage": 20,
+      "min_stop_pct": 0.2,
+      "max_stop_pct": 6.0,
+      "min_rr": 1.0,
+      "max_notional_pct": 800,
+      "daily_loss_limit_pct": 8.0,
+      "max_trades_per_day": 96,
+      "cooldown_min": 0
+    },
+    "execution": {
+      "entry_mode": "market",
+      "entry_zone_tolerance_pct": 0.8,
+      "protect_update_min_pct": 0.1,
+      "maker_unfilled": "market",
+      "compound": true,
+      "compound_factor": 1.0,
+      "arbitrage": true,
+      "evolve_each_trade": true
+    },
+    "ai": {
+      "recent_trades": 3,
+      "recent_decisions": 2,
+      "principles_chars": 500,
+      "patterns_chars": 600,
+      "lessons_chars": 400,
+      "evolution_chars": 600,
+      "max_tokens": 900
+    },
+    "min_confidence": 0.35,
+    "allow_flat": true,
+    "enabled": true
+  },
+  "schedule": {
+    "hourly_minute": 1,
+    "weekly_weekday": "SUN",
+    "weekly_time": "10:00"
+  },
+  "universe": {
+    "enabled": true,
+    "dynamic": true,
+    "quote": "USDT",
+    "top_n": 20,
+    "min_quote_volume": 5000000,
+    "min_change_pct": 0.8,
+    "max_spread_pct": 0.5,
+    "candidate_limit": 6,
+    "cache_ttl_sec": 180,
+    "blacklist": [],
+    "whitelist": []
+  }
+}
