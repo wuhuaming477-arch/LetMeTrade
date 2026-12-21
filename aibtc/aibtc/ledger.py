@@ -19,6 +19,7 @@ from . import config
 
 STATE = config.ROOT / "state"
 POSITION = STATE / "position.json"
+PENDING = STATE / "pending.json"
 DECISIONS = STATE / "decisions.jsonl"
 TRADES = STATE / "trades.jsonl"
 EQUITY = STATE / "equity.jsonl"
@@ -90,6 +91,30 @@ def save_position(rec: dict) -> None:
 def clear_position() -> None:
     if os.path.exists(POSITION):
         os.remove(POSITION)
+
+
+# ---------------------------------------------------------------- 挂单
+
+def load_pending() -> dict | None:
+    """未成交的 Maker 开仓挂单（附带止盈止损），与真实持仓分开保存。"""
+    if not os.path.exists(PENDING):
+        return None
+    try:
+        with open(PENDING, "r", encoding="utf-8") as f:
+            rec = json.load(f)
+    except Exception:
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def save_pending(rec: dict) -> None:
+    rec.setdefault("symbol", _sym())
+    _write_json(PENDING, rec)
+
+
+def clear_pending() -> None:
+    if os.path.exists(PENDING):
+        os.remove(PENDING)
 
 
 # ---------------------------------------------------------------- 决策 / 成交 / 权益

@@ -102,6 +102,32 @@ def _settled(rows: list[dict]) -> str:
     return _section("上一笔复盘", table)
 
 
+def _intraday(rows: list[dict], cur_price: float) -> str:
+    """今日逐小时指令时间线，体现同一交易日内是否连贯。"""
+    if not rows:
+        return ""
+    trs = []
+    for r in rows:
+        name, color = ACTION_STYLE.get(r.get("action"), ("-", GREY))
+        px = r.get("price_at_issue")
+        delta = f"{(cur_price / float(px) - 1) * 100:+.2f}%" if px else "-"
+        rng = (f'{r.get("entry_low")}~{r.get("entry_high")}'
+               if r.get("entry_low") is not None else "-")
+        trs.append(
+            "<tr>" + _td(str(r.get("ts") or "-")) + _td(f'<b style="color:{color}">{name}</b>')
+            + _td(rng) + _td(f'{r.get("stop") if r.get("stop") is not None else "-"}')
+            + _td(str(px) if px is not None else "-", "right")
+            + _td(f'<span style="color:{RED if delta.startswith("+") else GREEN}">{delta}</span>', "right")
+            + "</tr>"
+        )
+    table = f"""
+<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">
+<tr>{_th("时间")}{_th("方向")}{_th("入场区")}{_th("止损")}{_th("发出价", "right")}{_th("至今涨跌", "right")}</tr>
+{''.join(trs)}
+</table>"""
+    return _section("今日指令时间线", table, "同一天的每一次决策都基于前面的决策，方向若仍有效应延续")
+
+
 def render_daily(snap: dict, p: dict) -> str:
     q, t = snap["quote"], snap["tech"]
     macro = p.get("macro_summary") or "-"
@@ -261,6 +287,7 @@ def render_daily(snap: dict, p: dict) -> str:
 <tr><td>{_section("持仓与情绪", f'<div style="font-size:13px;line-height:1.8">{esc(pos_txt)}<br><span style="color:{GREY}">基差 {q["basis"]:+.2f} ｜ 波动状态 {esc(t["regime"])} ｜ 预计持仓 {hold if hold else "-"} 小时</span></div>')}</td></tr>
 <tr><td>{_section("消息面", f'<div style="font-size:13px;line-height:1.8;margin-bottom:8px">{esc(nws)}</div><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>{_th("时间")}{_th("快讯")}</tr>{news_rows}</table>')}</td></tr>
 <tr><td>{_settled(snap.get("settled") or [])}</td></tr>
+<tr><td>{_intraday(snap.get("intraday") or [], q["price"])}</td></tr>
 <tr><td>{_section("风险与失效条件", f'<div style="font-size:13px;line-height:1.8">风险：{esc(risk)}<br>失效：{esc(inval)}</div>')}</td></tr>
 <tr><td style="padding-top:8px;border-top:1px solid #e5e7eb;font-size:11px;color:{GREY};line-height:1.7">
 指标基于 COMEX 黄金期货K线，按基差（{q['basis']:+.2f}）平移至伦敦金报价。本邮件由程序按固定规则生成，

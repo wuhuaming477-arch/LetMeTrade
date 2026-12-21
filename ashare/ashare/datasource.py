@@ -177,6 +177,26 @@ def quote(symbol: str) -> dict:
         raise DataUnavailable(f"{full_symbol(symbol)} 行情不可用")
 
 
+def quote_stamp(q: dict) -> dt.datetime | None:
+    """解析快照里的行情时间（腾讯 20261207150000 / 新浪 2026-12-07 15:00:00）。"""
+    digits = "".join(ch for ch in str((q or {}).get("time") or "") if ch.isdigit())
+    if len(digits) < 14:
+        return None
+    try:
+        return dt.datetime.strptime(digits[:14], "%Y%m%d%H%M%S")
+    except ValueError:
+        return None
+
+
+def is_live(q: dict, now: dt.datetime | None = None) -> bool:
+    """报价是否为今天已开盘的数据；盘前接口返回的其实是上一交易日收盘价。"""
+    stamp = quote_stamp(q)
+    if stamp is None:
+        return False
+    now = now or dt.datetime.now()
+    return stamp.date() == now.date() and stamp.time() >= dt.time(9, 30)
+
+
 # ---------------------------------------------------------------- 历史K线
 
 _COLS = ["date", "open", "high", "low", "close", "volume", "amount"]

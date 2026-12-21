@@ -16,6 +16,7 @@ from . import config
 
 STATE = config.ROOT / "state"
 LEDGER = STATE / "ledger.jsonl"
+INTRADAY = STATE / "intraday.jsonl"
 
 
 def _ensure() -> None:
@@ -56,6 +57,31 @@ def update(date: str, **fields) -> None:
         if r.get("date") == date:
             r.update(fields)
     save(rows)
+
+
+def load_intraday(date: str | None = None) -> list[dict]:
+    """当日逐小时指令流水（用于下一次决策的连贯性）。"""
+    if not INTRADAY.exists():
+        return []
+    out = []
+    for line in INTRADAY.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except Exception:
+            continue
+        if date and rec.get("date") != date:
+            continue
+        out.append(rec)
+    return out
+
+
+def append_intraday(rec: dict) -> None:
+    _ensure()
+    with open(INTRADAY, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
 def pending() -> list[dict]:

@@ -309,8 +309,13 @@ class OkxFutures:
         inst = self._inst(symbol)
         reg = self._request("GET", "/api/v5/trade/orders-pending",
                             {"instId": inst, "limit": "100"}) or []
-        alg = self._request("GET", "/api/v5/trade/orders-algo-pending",
-                            {"instId": inst, "ordType": "conditional", "limit": "100"}) or []
+        alg: list[dict] = []
+        for kind in ("conditional", "oco"):
+            try:
+                alg.extend(self._request("GET", "/api/v5/trade/orders-algo-pending",
+                                         {"instId": inst, "ordType": kind, "limit": "100"}) or [])
+            except ExchangeError:
+                pass
         out: list[dict] = []
         for o in reg:
             out.append({
@@ -318,19 +323,25 @@ class OkxFutures:
                 "type": str(o.get("ordType") or "").upper(),
                 "side": str(o.get("side") or "").upper(),
                 "stopPrice": o.get("px"), "closePosition": "false",
+                "px": o.get("px"),
             })
         for a in alg:
-            if a.get("slTriggerPx"):
+            sl_px = a.get("slTriggerPx")
+            tp_px = a.get("tpTriggerPx")
+            if sl_px and tp_px:
+                typ = "OCO"
+            elif sl_px:
                 typ = "STOP_MARKET"
-            elif a.get("tpTriggerPx"):
+            elif tp_px:
                 typ = "TAKE_PROFIT_MARKET"
             else:
-                typ = "CONDITIONAL"
+                typ = str(a.get("ordType") or "CONDITIONAL").upper()
             out.append({
                 "orderId": int(a["algoId"]), "clientOrderId": a.get("algoClOrdId"),
                 "type": typ,
                 "side": str(a.get("side") or "").upper(),
-                "stopPrice": a.get("slTriggerPx") or a.get("tpTriggerPx"),
+                "stopPrice": sl_px or tp_px,
+                "slPrice": sl_px, "tpPrice": tp_px,
                 "closePosition": "true",
             })
         return out
@@ -387,8 +398,11 @@ class OkxFutures:
 
     def limit_order(self, symbol: str, side: str, qty: float, price: float,
                     post_only: bool = True, position_side: str | None = None,
-                    cid: str | None = None) -> dict:
-        """限价单。post_only=True 使用 OKX 的 post_only 订单类型，只会以 Maker 成交。"""
+                    cid: str | None = None, stop_price: float | None = None,
+                    tp_price: float | None = None,
+                    working_type: str = "MARK_PRICE") -> dict:
+        """限价单。post_only=True 使用 OKX 的 post_only 订单类型，只会以 Maker 成交。
+        可通过 attachAlgoOrds 附带止盈/止损，成交后自动激活为 OCO 条件单。"""
         body = {
             "instId": self._inst(symbol), "tdMode": self._td_mode(),
             "side": side.lower(), "ordType": "post_only" if post_only else "limit",
@@ -399,6 +413,16 @@ class OkxFutures:
             body["posSide"] = position_side.lower()
         if cid:
             body["clOrdId"] = _clid(cid)
+        if stop_price or tp_price:
+            attach: dict = {}
+            t = self._trigger_type(working_type)
+            if tp_price:
+                attach.update({"tpTriggerPx": self._px(symbol, tp_price),
+                               "tpOrdPx": "-1", "tpTriggerPxType": t})
+            if stop_price:
+                attach.update({"slTriggerPx": self._px(symbol, stop_price),
+                               "slOrdPx": "-1", "slTriggerPxType": t})
+            body["attachAlgoOrds"] = [attach]
         path = "/api/v5/trade/order"
         r = self._row(self._request("POST", path, body=body, retries=0), path)
         return {"orderId": r.get("ordId"), "clientOrderId": r.get("clOrdId"), "raw": r}
@@ -483,8 +507,13 @@ class OkxFutures:
                             {"instId": inst, "limit": "100"}) or []
         for chunk in self._chunks([{"instId": inst, "ordId": o["ordId"]} for o in reg], 20):
             self._request("POST", "/api/v5/trade/cancel-batch-orders", body=chunk, retries=0)
-        alg = self._request("GET", "/api/v5/trade/orders-algo-pending",
-                            {"instId": inst, "ordType": "conditional", "limit": "100"}) or []
+        alg: list[dict] = []
+        for kind in ("conditional", "oco"):
+            try:
+                alg.extend(self._request("GET", "/api/v5/trade/orders-algo-pending",
+                                         {"instId": inst, "ordType": kind, "limit": "100"}) or [])
+            except ExchangeError:
+                pass
         for chunk in self._chunks([{"instId": inst, "algoId": a["algoId"]} for a in alg], 10):
             self._request("POST", "/api/v5/trade/cancel-algos", body=chunk, retries=0)
 

@@ -31,6 +31,30 @@ def _rpx(v: float, price: float) -> float:
     return round(float(v), d)
 
 
+def maker_entry_price(action: str, plan: dict, price: float, cfg: dict) -> float:
+    """更优的 Maker 挂单价。
+
+    LONG 取入场区下沿 entry_low（更低吸筹），SHORT 取上沿 entry_high（更高沽空），
+    同时保证挂在现价被动一侧，且偏离现价不超过 maker_entry_tolerance_pct。
+    """
+    e = cfg.get("execution") or {}
+    off = max(0.005, float(e.get("maker_offset_pct") or 0.05)) / 100.0
+    max_dist = float(e.get("maker_entry_tolerance_pct") or
+                     max(float(e.get("entry_zone_tolerance_pct") or 1.5), 3.0)) / 100.0
+    max_dist = max(off, max_dist)
+    elo = _f(plan.get("entry_low"))
+    ehi = _f(plan.get("entry_high"))
+    if action == "LONG":
+        passive = price * (1.0 - off)
+        target = elo if (elo is not None and elo > 0) else passive
+        px = min(passive, target)
+        return max(px, price * (1.0 - max_dist))
+    passive = price * (1.0 + off)
+    target = ehi if (ehi is not None and ehi > 0) else passive
+    px = max(passive, target)
+    return min(px, price * (1.0 + max_dist))
+
+
 def validate_plan(plan: dict, price: float, cfg: dict) -> tuple[dict | None, str]:
     """校验并规范化 AI 计划，返回 (规范化计划, 拒绝原因)。"""
     r = cfg["risk"]
@@ -50,18 +74,39 @@ def validate_plan(plan: dict, price: float, cfg: dict) -> tuple[dict | None, str
     if None in (elo, ehi, stop, tp):
         return None, "入场区/止损/止盈缺失或非数字"
     if not (0 < elo <= ehi):
-        return None, "entry_low 必须 > 0 且 <= entry_high"
+        if elo > 0 and ehi > 0:
+            # AI 可能把入场区上下沿写反；统一取较高值作为参考价
+            elo = ehi = max(elo, ehi)
+        else:
+            return None, "entry_low 必须 > 0 且 <= entry_high"
 
-    tol = float(cfg["execution"].get("entry_zone_tolerance_pct") or 1.5) / 100
-    if abs(elo / price - 1) > tol or abs(ehi / price - 1) > tol:
+    e = cfg.get("execution") or {}
+    mode = str(e.get("entry_mode") or "maker").lower()
+    conf = _f(plan.get("confidence"), 0) or 0.0
+    taker_min = float(e.get("taker_min_confidence") or 0.8)
+    taker_tol_pct = float(e.get("entry_zone_tolerance_pct") or 1.5)
+    maker_tol_pct = float(e.get("maker_entry_tolerance_pct") or max(taker_tol_pct, 3.0))
+    tol = (maker_tol_pct if mode in ("maker", "maker_only") else taker_tol_pct) / 100
+    if abs(elo / price - 1) > tol + 1e-12 or abs(ehi / price - 1) > tol + 1e-12:
         return None, f"入场区偏离现价超过 {tol * 100:.1f}%"
 
     mid = (elo + ehi) / 2
-    dist_pct = abs(mid - stop) / mid * 100
-    if dist_pct < float(r["min_stop_pct"]):
-        return None, f"止损距离 {dist_pct:.2f}% 小于 {r['min_stop_pct']}%"
-    if dist_pct > float(r["max_stop_pct"]):
-        return None, f"止损距离 {dist_pct:.2f}% 大于 {r['max_stop_pct']}%"
+    # 高置信度且入场区贴近现价才走 Taker；否则用更优的 Maker 挂单价校验。
+    zone_near = abs(mid / price - 1) <= (taker_tol_pct / 100) + 1e-12
+    will_taker = (mode == "market") or (mode == "maker" and conf >= taker_min and zone_near)
+    if mode in ("maker", "maker_only") and not will_taker:
+        entry_ref = maker_entry_price(action, plan, price, cfg)
+    else:
+        entry_ref = mid
+    if entry_ref <= 0:
+        return None, "入场价无效"
+
+    dist_pct = abs(entry_ref - stop) / entry_ref * 100
+    mid_dist_pct = abs(mid - stop) / mid * 100
+    if min(dist_pct, mid_dist_pct) < float(r["min_stop_pct"]):
+        return None, f"止损距离 {min(dist_pct, mid_dist_pct):.2f}% 小于 {r['min_stop_pct']}%"
+    if max(dist_pct, mid_dist_pct) > float(r["max_stop_pct"]):
+        return None, f"止损距离 {max(dist_pct, mid_dist_pct):.2f}% 大于 {r['max_stop_pct']}%"
 
     # reject suspicious rounded-to-same-price values for low-priced coins
     if price < 1:
@@ -74,17 +119,21 @@ def validate_plan(plan: dict, price: float, cfg: dict) -> tuple[dict | None, str
             return None, "空头止损/止盈与入场价过近（疑似小数位被截断）"
 
     if action == "LONG":
-        if not (stop < price * 0.998 and tp > price * 1.002):
-            return None, "多头止损必须低于现价、止盈必须高于现价（含 0.2% 缓冲）"
+        if not (stop < entry_ref and tp > entry_ref):
+            return None, "多头止损必须低于入场价、止盈必须高于入场价"
         if not (stop < elo and tp > ehi):
             return None, "多头止损/止盈与入场区顺序不符"
+        if will_taker and not (stop < price * 0.998 and tp > price * 1.002):
+            return None, "市价开仓时多头止损必须低于现价、止盈必须高于现价（含 0.2% 缓冲）"
     else:
-        if not (stop > price * 1.002 and tp < price * 0.998):
-            return None, "空头止损必须高于现价、止盈必须低于现价（含 0.2% 缓冲）"
+        if not (stop > entry_ref and tp < entry_ref):
+            return None, "空头止损必须高于入场价、止盈必须低于入场价"
         if not (stop > ehi and tp < elo):
             return None, "空头止损/止盈与入场区顺序不符"
+        if will_taker and not (stop > price * 1.002 and tp < price * 0.998):
+            return None, "市价开仓时空头止损必须高于现价、止盈必须低于现价（含 0.2% 缓冲）"
 
-    rr = abs(tp - mid) / abs(mid - stop)
+    rr = abs(tp - entry_ref) / abs(entry_ref - stop)
     if rr < float(r["min_rr"]):
         return None, f"盈亏比 {rr:.2f} 低于 {r['min_rr']}"
 

@@ -235,15 +235,63 @@ def _validate(d: dict, snap: dict) -> dict:
     }
 
 
+def _recheck(snap: dict, out: dict) -> dict:
+    """同一快照再问一次模型：两次方向不一致说明信号不稳，按纪律空仓（保留文字分析）。"""
+    try:
+        again = ai.ask(build_prompt(snap))
+    except Exception:
+        return out
+    second = str(again.get("action", "")).upper()
+    if second == out["action"]:
+        return out
+    out.update({
+        "action": "FLAT", "entry_low": None, "entry_high": None, "stop": None, "tp": None,
+        "leverage": 0, "margin_pct": 0.0, "rr": None, "confidence": 0.0, "hold_hours": 0,
+        "reason": f"模型两次判断不一致（{out['action']} / {second}），按纪律空仓",
+    })
+    return out
+
+
+def _intraday_prompt(snap: dict) -> list[str]:
+    """把当天已发出的每一条指令按时间顺序写进提示词，保证同一交易日内连贯。"""
+    rows = snap.get("intraday") or []
+    cur = float((snap.get("quote") or {}).get("price") or 0)
+    if not rows:
+        return ["", "## 今日指令时间线", "- 今天还没有发出过指令，这是第一笔，请建立基准。"]
+    out = [
+        "",
+        "## 今日指令时间线（按时间正序）",
+        "下面是你今天已经发出的每一次指令。必须与之连贯：方向仍有效就优先延续，不要无故反复改口；"
+        "若价格已使原计划失效，必须明确指出失效原因，并给出替代动作。",
+    ]
+    for r in rows[-12:]:
+        px = r.get("price_at_issue")
+        delta = f"{(cur / float(px) - 1) * 100:+.2f}%" if px else "-"
+        rng = (f"{r.get('entry_low')}~{r.get('entry_high')}"
+               if r.get("entry_low") is not None else "-")
+        out.append(
+            f"- {r.get('ts') or '--:--'} {r.get('action')} 区间 {rng} "
+            f"止损 {r.get('stop') if r.get('stop') is not None else '-'} "
+            f"止盈 {r.get('tp') if r.get('tp') is not None else '-'} "
+            f"发出价 {px if px is not None else '-'}（至今 {delta}）"
+            f"｜ 理由：{(r.get('reason') or '')[:120]}"
+        )
+    last = rows[-1]
+    out.append(f"- 最近一次：{last.get('action')}，现价 {cur}，请先判断它是否仍然有效。")
+    return out
+
+
 def build_prompt(snap: dict) -> str:
     q, t, nw = snap["quote"], snap["tech"], snap["news"]
     lv, lvd = t["levels"], t["levels_daily"]
     L = [
         "你是严格执行纪律的黄金日内交易助理（标的 XAUUSD，可多可空，可加杠杆）。",
-        "每天只允许一个动作：LONG / SHORT / FLAT。只做当日短线，不留隔夜。",
+        "每次只允许一个动作：LONG / SHORT / FLAT。你每小时被调用一次，只做当日短线，不留隔夜。",
+        "同一天内必须保持连贯：若已发出的指令仍然有效，优先延续（可维持方向与价位）；只有出现明确反证时才改变方向，并在 reason 里说明相较上一次改口的原因。",
         "必须基于下面全部数据做判断，理由要引用具体数值；输出严格 JSON，不要 markdown。",
         "",
         f"## 时间\n{snap['generated_at']}  交易日 {snap['today']}",
+        *_intraday_prompt(snap),
         "## 报价",
         f"现价 {q['price']} 昨收 {q['prev_close']} 当日高 {q['high']} 低 {q['low']} "
         f"日内振幅 {round((q['high'] - q['low']) / max(1e-9, q['prev_close']) * 100, 2)}%",
@@ -374,6 +422,8 @@ def decide(snap: dict, use_ai: bool = True) -> dict:
                 out[k] = data[k]
         if out.get("hold_hours") is None:
             out["hold_hours"] = data.get("hold_hours")
+        if out["action"] in ("LONG", "SHORT"):
+            out = _recheck(snap, out)
         out["source"] = data["source"]
         return out
     except Exception as e:
@@ -388,7 +438,10 @@ def run(use_mail: bool = False, use_ai: bool = True, out: str | None = None) -> 
     snap = snapshot()
     snap["settled"] = settled
     snap["history"] = ledger.load()
+    snap["intraday"] = ledger.load_intraday(snap["today"])
     plan = decide(snap, use_ai)
+    now = dt.datetime.now()
+    plan["ts"] = now.strftime("%H:%M")
 
     html = report_html.render_daily(snap, plan)
 
@@ -400,12 +453,25 @@ def run(use_mail: bool = False, use_ai: bool = True, out: str | None = None) -> 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(html, encoding="utf-8")
 
-    # 当日只保留一条记录（重复运行则覆盖）
-    rows = [r for r in ledger.load() if r.get("date") != plan["date"]]
-    rows.append(plan)
-    ledger.save(rows)
+    # 当天已发出过可执行指令（LONG/SHORT）时，不再用后续 FLAT 覆盖，
+    # 保证日终结算的是当天真正建议过的那一笔，而不是最后一小时的观望。
+    rows = ledger.load()
+    prev = next((r for r in rows if r.get("date") == plan["date"]), None)
+    if not (prev and prev.get("action") in ("LONG", "SHORT") and plan["action"] == "FLAT"):
+        rows = [r for r in rows if r.get("date") != plan["date"]]
+        rows.append(plan)
+        ledger.save(rows)
 
-    subject = f"{cfg['mail']['subject_prefix']}{snap['today']} "
+    # 逐小时流水另存一份，供下一次决策读取
+    ledger.append_intraday({
+        "date": plan["date"], "ts": plan["ts"], "action": plan["action"],
+        "entry_low": plan.get("entry_low"), "entry_high": plan.get("entry_high"),
+        "stop": plan.get("stop"), "tp": plan.get("tp"),
+        "leverage": plan.get("leverage"), "price_at_issue": plan.get("price_at_issue"),
+        "source": plan.get("source"), "reason": (plan.get("reason") or "")[:200],
+    })
+
+    subject = f"{cfg['mail']['subject_prefix']}{snap['today']} {plan['ts']} "
     if plan["action"] == "FLAT":
         subject += "空仓"
     else:

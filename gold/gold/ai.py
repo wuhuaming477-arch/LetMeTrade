@@ -6,12 +6,19 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
+import time
 
 import requests
 
 from . import config
 
 LAST_USED = ""
+
+# 可重试的 HTTP 状态：限流、网关抖动、服务端繁忙
+_RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
+_RETRY_HINTS = ("busy", "overload", "rate limit", "too many requests",
+                "temporarily", "timeout", "unavailable")
 
 
 def _providers() -> list[dict]:
@@ -51,24 +58,54 @@ def _extract_json(text: str) -> dict:
     return json.loads(t)
 
 
+def _retry_delay(resp, attempt: int) -> float:
+    """优先用响应头 Retry-After；否则指数退避，单次上限 20 秒。"""
+    delay = min(float(os.getenv("AI_RETRY_BASE_SEC") or 4) * (2 ** attempt), 20.0)
+    headers = getattr(resp, "headers", None) or {}
+    try:
+        delay = min(max(float(headers.get("Retry-After")), 0.0), 30.0)
+    except (TypeError, ValueError):
+        pass
+    return delay
+
+
 def _ask_one(p: dict, prompt: str) -> dict:
-    resp = requests.post(
-        f"{p['base']}/chat/completions",
-        headers={"Authorization": f"Bearer {p['key']}", "Content-Type": "application/json"},
-        json={
-            "model": p["model"],
-            "temperature": 0.15,
-            "max_tokens": 1400,
-            "messages": [
-                {"role": "system", "content": "你是严格的黄金日内交易助理，只依据给定数据分析，输出纯 JSON。"},
-                {"role": "user", "content": prompt},
-            ],
-        },
-        timeout=90,
-    )
-    if resp.status_code >= 400:
-        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
-    return _extract_json(resp.json()["choices"][0]["message"]["content"])
+    tries = max(1, int(os.getenv("AI_RETRY_TIMES") or 3))
+    last = ""
+    for attempt in range(tries):
+        resp = None
+        try:
+            resp = requests.post(
+                f"{p['base']}/chat/completions",
+                headers={"Authorization": f"Bearer {p['key']}", "Content-Type": "application/json"},
+                json={
+                    "model": p["model"],
+                    "temperature": 0.0,
+                    "max_tokens": 1400,
+                    "messages": [
+                        {"role": "system", "content": "你是严格的黄金日内交易助理，只依据给定数据分析，输出纯 JSON。"},
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+                timeout=90,
+            )
+            if resp.status_code < 400:
+                return _extract_json(resp.json()["choices"][0]["message"]["content"])
+            msg = resp.text[:200]
+            if resp.status_code not in _RETRY_STATUS and not any(h in msg.lower() for h in _RETRY_HINTS):
+                raise RuntimeError(f"HTTP {resp.status_code}: {msg}")
+            last = f"HTTP {resp.status_code}: {msg}"
+        except requests.RequestException as e:
+            last = f"网络错误: {e}"
+        except (KeyError, IndexError, ValueError) as e:
+            last = f"返回解析失败: {e}"
+
+        if attempt + 1 < tries:
+            delay = _retry_delay(resp, attempt)
+            print(f"[AI] {p['name']}({p['model']}) {last} → {delay:.0f}s 后重试 "
+                  f"({attempt + 1}/{tries - 1})", file=sys.stderr)
+            time.sleep(delay)
+    raise RuntimeError(last or "调用失败")
 
 
 def ask(prompt: str) -> dict:

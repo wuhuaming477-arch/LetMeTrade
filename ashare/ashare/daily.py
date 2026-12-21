@@ -239,10 +239,15 @@ def _enrich_positions() -> list[dict]:
         price = float(q.get("price") or p["cost"])
         mv = price * float(p["shares"])
         total_mv += mv
+        live = datasource.is_live(q)
+        stamp = datasource.quote_stamp(q)
         rows.append({
             **p,
             "name": q.get("name") or p["name"],
             "price": price,
+            "live": live,
+            "as_of": stamp.strftime("%Y-%m-%d %H:%M") if stamp else "",
+            "price_label": "现价" if live else "昨收",
             "pct_chg": q.get("pct_chg"),
             "high": q.get("high"),
             "low": q.get("low"),
@@ -276,12 +281,18 @@ def gather() -> dict:
             details[sym] = {"symbol": sym, "error": str(e)}
 
     index = {}
+    quote_as_of, quote_live = "", None
     try:
         idx_q = datasource.quotes(["sh000001", "sh000688", "sz399006", "sh000300"])
         for code, label in (("sh000001", "上证指数"), ("sh000688", "科创50"),
                             ("sz399006", "创业板指"), ("sh000300", "沪深300")):
             q = idx_q.get(code, {})
             index[label] = {"price": q.get("price"), "pct_chg": q.get("pct_chg")}
+            if quote_live is None:
+                st = datasource.quote_stamp(q)
+                if st:
+                    quote_as_of = st.strftime("%Y-%m-%d %H:%M")
+                    quote_live = datasource.is_live(q)
     except Exception as e:
         index["error"] = str(e)
 
@@ -311,6 +322,8 @@ def gather() -> dict:
         "position_pct": round(mv / total * 100, 2) if total else 0.0,
         "details": details,
         "index": index,
+        "quote_as_of": quote_as_of,
+        "quote_live": quote_live,
         "breadth": breadth,
         "macro": macro_snap,
         "news": news.headlines(),
@@ -523,6 +536,9 @@ def build_prompt(snap: dict) -> str:
         "输出必须是一个 JSON 对象，不要 markdown 代码块，不要多余文字。",
         "",
         f"## 时间\n{snap['generated_at']}  {snap['session']}  交易日 {snap['today']}",
+        f"- 行情时间 {snap.get('quote_as_of') or '未知'}"
+        + ("（盘中实时）" if snap.get("quote_live")
+           else "（未开盘或非交易时段：所给价格为上一交易日收盘，不得当作今日现价，也不得据此推断今日涨跌）"),
         "",
         "## 账户",
         f"- 总资产 {snap['total']:.2f} 元；持仓市值 {snap['market_value']:.2f}；现金 {snap['cash']:.2f}；仓位 {snap['position_pct']}%",
@@ -531,7 +547,7 @@ def build_prompt(snap: dict) -> str:
         L.append("- 持仓明细（T+1 可卖数量为今日可卖上限）：")
         for p in snap["positions"]:
             L.append(
-                f"  · {p['symbol']} {p['name']} {p['shares']:.0f}股 成本{p['cost']:.3f} 现价{p['price']:.3f} "
+                f"  · {p['symbol']} {p['name']} {p['shares']:.0f}股 成本{p['cost']:.3f} {p.get('price_label', '现价')}{p['price']:.3f} "
                 f"浮盈{p['pnl_pct']:+.2f}% 占比{p['weight']}% 今日可卖{p['sellable']:.0f}股"
             )
     else:

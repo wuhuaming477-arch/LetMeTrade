@@ -8,6 +8,17 @@ import re
 
 from . import ai, config, context, memory, risk
 
+
+def _log(line: str) -> None:
+    """Append a line to logs/trade.log (same as engine._log)."""
+    try:
+        p = config.ROOT / "logs" / "trade.log"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(f"[{dt.datetime.now():%Y-%m-%d %H:%M:%S}] {line}\n")
+    except Exception:
+        pass
+
 SYSTEM = (
     "你是一个 {interval} 分钟被唤醒一次的 {sym} 永续合约交易系统。"
     "你不是给出一次性建议，而是管理一个持续存在的真实仓位：每次输出的是目标持仓方向。"
@@ -238,6 +249,8 @@ def _aggressive_context(snap: dict, ctx: dict, cfg: dict) -> list[str]:
     b = context.limits(cfg)
     q, t = snap["quote"], snap["tech"]
     pos = snap.get("position") or {"side": "FLAT", "qty": 0}
+    lv = t.get("levels") or {}
+    lvd = t.get("levels_daily") or {}
     L = [
         f"现价 {q['price']}｜24h涨跌 {t['chg_1d']}%｜振幅 {round((q['high'] - q['low']) / max(1e-9, q['prev_close']) * 100, 2)}%"
         f"｜基差 {q['basis']:+}｜ATR日 {t['atr_d']}（{t['atr_pct']}%）",
@@ -245,6 +258,10 @@ def _aggressive_context(snap: dict, ctx: dict, cfg: dict) -> list[str]:
             f"{k} {t['tf'][k]['trend']} RSI {t['tf'][k]['rsi']} MACD柱 {t['tf'][k]['macd_hist']} ATR {t['tf'][k]['atr']}"
             for k in ("15m", "1h")),
         f"日线：{t['trend']} RSI {t['rsi_d']}｜EMA20 {t['ema20']}｜EMA200 {t['ema200']}",
+        f"关键位(1h)：支撑 {', '.join(map(str, lv.get('supports') or [])) or '-'}；"
+        f"阻力 {', '.join(map(str, lv.get('resistances') or [])) or '-'}",
+        f"关键位(日线)：支撑 {', '.join(map(str, lvd.get('supports') or [])) or '-'}；"
+        f"阻力 {', '.join(map(str, lvd.get('resistances') or [])) or '-'}",
     ]
     fl = snap.get("flows") or {}
     parts = []
@@ -323,6 +340,10 @@ def _build_aggressive(snap: dict, ctx: dict, cfg: dict) -> str:
     interval = config.interval_min(cfg)
     force = not config.allow_flat(cfg)
     arb = bool((cfg["execution"]).get("arbitrage", True))
+    e = cfg["execution"]
+    maker_tol = float(e.get("maker_entry_tolerance_pct") or max(float(e.get("entry_zone_tolerance_pct") or 1.5), 3.0))
+    taker_tol = float(e.get("entry_zone_tolerance_pct") or 0.8)
+    taker_min = float(e.get("taker_min_confidence") or 0.8)
     tasks = [
         f"## 每{interval} 分钟一次，高频盯盘",
         "- 目标持仓方向与当前必须同向才持有；相反则先平后开；FLAT 才空仓。",
@@ -330,6 +351,8 @@ def _build_aggressive(snap: dict, ctx: dict, cfg: dict) -> str:
          f"但已持仓也可根据新阻力目标（系统会先平后开）" if force else
          "- 允许 FLAT：超高波动/异常K线/信号冲突/止损止盈不清晰时必须空仓观望；但当波动可控且单边方向明确（多周期同向、关键位清晰、RR足够）时要果断入场，不要犹豫。"),
         "- 以 15m/1h 为主信号，日线给背景和宏观过滤；事件窗口偏紧偏弱时优先反手/减仓/空仓。超高波动币（24h涨跌或振幅异常、价格跳变大、信号互相冲突）优先 FLAT；波动不大且单边确认时果断顺势开仓。reason 至少含 1 个具体数值。",
+        "- 默认 Maker 挂单、不急于成交：LONG 的 entry_low 放在更优低吸位（支撑/EMA/回调/前低），SHORT 的 entry_high 放在更优高空位（阻力/EMA/反弹/前高），系统会用该价位挂限价单等待成交，不追价。",
+        f"- 入场区可在现价 ±{maker_tol}% 内；只有 confidence ≥ {taker_min} 且入场区贴近现价（±{taker_tol}%）才会市价 Taker。",
         "- 持仓中可以按价格行为微调入场/对冲止损/止盈/加减；系统只会执行符合同向的目标。",
     ]
     if arb:
@@ -344,8 +367,11 @@ def _build_aggressive(snap: dict, ctx: dict, cfg: dict) -> str:
         "## 硬约束（违反会被系统拒绝）",
         f"1. risk_pct ≤ {r['risk_pct_per_trade']}%；杠杆 1~{r['max_leverage']}x；"
         f"止损距离 {r['min_stop_pct']}%~{r['max_stop_pct']}%；盈亏比 ≥ {r['min_rr']}%。",
-        f"2. 入场区必须在现价 ±{cfg['execution'].get('entry_zone_tolerance_pct', 0.8)}% 内，"
-        f"开市价单立即成交；LONG 止损低于现价、止盈高于现价，SHORT 相反。",
+        f"2. 默认 Maker 挂单：LONG 用 entry_low、SHORT 用 entry_high 作为更优挂单价，"
+        f"入场区必须在现价 ±{maker_tol}% 内；只有 confidence ≥ {taker_min} 且入场区在现价 "
+        f"±{taker_tol}% 内才走市价 Taker。LONG 止损低于挂单价、止盈高于挂单价，SHORT 相反。"
+        "入场区需满足 entry_low > 0；若 entry_low > entry_high，系统统一取较高值作为参考价。"
+        "LONG 止损低于该参考价、止盈高于该参考价；SHORT 相反。",
         "3. 当日亏损触顶才停止交易；否则每轮保持仓位，禁止用 FLAT 逃避决策。",
         "",
         "## 输出 JSON（字段必填，全部中文，尽量短）",
@@ -372,12 +398,14 @@ def build(snap: dict, ctx: dict, cfg: dict) -> str:
     pos = snap.get("position") or {"side": "FLAT", "qty": 0}
     acct = snap.get("account") or {}
     e = cfg["execution"]
-    tol = e.get("entry_zone_tolerance_pct", 1.5)
-    if str(e.get("entry_mode") or "market").lower() == "maker":
-        entry_desc = (f"开仓用 Maker 限价单（post-only，只吃挂不吃单）：价格取现价另一侧 "
-                      f"{e.get('maker_offset_pct', 0.05)}%，并落在你给的入场区内；"
-                      f"{e.get('maker_wait_sec', 40)}s 内未成交则撤单放弃本次开仓（不会追价成交）。"
-                      f"因此入场区必须贴近现价（{tol}%内），否则很可能不成交。")
+    tol = float(e.get("entry_zone_tolerance_pct", 1.5))
+    maker_tol = float(e.get("maker_entry_tolerance_pct") or max(tol, 3.0))
+    taker_min = float(e.get("taker_min_confidence") or 0.8)
+    if str(e.get("entry_mode") or "maker").lower() in ("maker", "maker_only"):
+        entry_desc = (f"开仓默认 Maker 限价挂单（post-only，只吃挂不吃单），不急于成交、不追价："
+                      f"LONG 取 entry_low、SHORT 取 entry_high 作为更优挂单价，系统会挂在现价被动一侧并等待成交；"
+                      f"入场区可在现价 ±{maker_tol}% 内。只有 confidence ≥ {taker_min} 且入场区贴近现价"
+                      f"（±{tol}%）时才市价 Taker。")
     else:
         entry_desc = f"开仓按市价成交（Taker）；入场区仅用于报告与复盘，必须位于现价 ±{tol}% 内。"
     L = [
@@ -400,7 +428,10 @@ def build(snap: dict, ctx: dict, cfg: dict) -> str:
         f"1. 单笔风险 risk_pct ≤ {r['risk_pct_per_trade']}%（按权益×风险%÷止损距离计算仓位）。",
         f"2. 杠杆 1~{r['max_leverage']}x；止损距离 {r['min_stop_pct']}%~{r['max_stop_pct']}%；"
         f"盈亏比 ≥ {r['min_rr']}。",
-        "3. LONG：stop < 现价、tp > 现价；SHORT 相反；止损/止盈必须给具体数字。",
+        "3. 默认 Maker 挂单：LONG 用 entry_low、SHORT 用 entry_high 作更优挂单价，"
+        f"入场区可在现价 ±{maker_tol}% 内；LONG 止损低于挂单价、止盈高于挂单价，SHORT 相反；止损/止盈必须给具体数字。"
+        "入场区需满足 entry_low > 0；若 entry_low > entry_high，系统统一取较高值作为参考价。"
+        "LONG 止损低于该参考价、止盈高于该参考价；SHORT 相反。",
         "4. 当日亏损达到上限、连续止损冷却期内，不得开新仓。",
         "5. 新开仓置信度低于 0.4 时不交易。",
         "6. 数据公布前后 30 分钟避免开新仓；已有持仓可用更宽止损规避噪声。",
@@ -524,6 +555,8 @@ def decide(snap: dict, cfg: dict | None = None) -> dict:
 
     plan, err = risk.validate_plan(data, price, cfg)
     if plan is None:
+        _log(f"AI 指令无效（{err}），source={data.get('source') or 'ai'}, "
+             f"symbol={config.symbol()}, action={data.get('action')!r}")
         if force:
             out = fallback_plan(snap, cfg, f"AI 指令无效（{err}），按规则开仓")
             _carry_text(out, data)

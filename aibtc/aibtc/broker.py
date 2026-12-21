@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 import random
 import time
 
@@ -66,6 +67,37 @@ class Broker:
         events: list[dict] = []
         pos = self.ex.position(self.symbol)
         local = ledger.load_position()
+        pending = ledger.load_pending()
+        if pending and str(pending.get("symbol") or "").upper() != self.symbol:
+            pending = None
+
+        # 处理未成交的 Maker 开仓挂单：成交后转为本地持仓，失效则清除。
+        if pending:
+            status, filled = self._pending_status(pending)
+            if pos["qty"] > 0:
+                if status in ("NEW", "PARTIALLY_FILLED") and not read_only:
+                    try:
+                        self.ex.cancel_order(self.symbol, int(pending["order_id"]))
+                    except Exception:
+                        pass
+                local = self._pending_to_local(pending, pos)
+                ledger.clear_pending()
+                pending = None
+                fixed = "" if read_only else self._ensure_protection(local, pos)
+                events.append({"type": "pending_filled",
+                               "detail": f"Maker 挂单已成交 {pos['side']} {pos['qty']}" +
+                                         (f"；{fixed}" if fixed else "；止盈止损已确认")})
+            elif status in ("CANCELED", "REJECTED", "EXPIRED"):
+                ledger.clear_pending()
+                pending = None
+                events.append({"type": "pending_canceled",
+                               "detail": f"Maker 挂单已失效（{status}）"})
+            elif status == "FILLED" and filled > 0:
+                events.append({"type": "pending_filled_wait",
+                               "detail": "挂单已成交，等待交易所持仓同步"})
+            else:
+                events.append({"type": "pending_open",
+                               "detail": f"Maker 挂单等待成交 @{pending.get('limit_px')}"})
 
         if local and pos["qty"] == 0:
             close_reason = self._detect_close_reason(local)
@@ -91,7 +123,93 @@ class Broker:
             if not read_only:
                 pass  # _cancel_stale_orders removed
 
-        return {"position": pos, "local": local, "events": events}
+        return {"position": pos, "local": local, "events": events, "pending": pending}
+
+    def _pending_status(self, pending: dict) -> tuple[str, float]:
+        try:
+            oid = int(pending.get("order_id") or 0)
+            if not oid:
+                return "EXPIRED", 0.0
+            st = self.ex.order_fill(self.symbol, oid)
+            return str(st.get("status") or "UNKNOWN").upper(), float(st.get("filled") or 0)
+        except Exception:
+            try:
+                ids = {str(o.get("orderId")) for o in self.ex.open_orders(self.symbol)}
+                if str(pending.get("order_id")) not in ids:
+                    return "EXPIRED", 0.0
+            except Exception:
+                pass
+            return "UNKNOWN", 0.0
+
+    def _pending_to_local(self, pending: dict, pos: dict) -> dict:
+        now_ms = int(time.time() * 1000)
+        opened_ms = int(pending.get("opened_ms") or now_ms)
+        side = pos.get("side") or pending.get("side")
+        entry = pos.get("entry") or pending.get("limit_px") or self._mark()
+        qty = float(pos.get("qty") or pending.get("qty") or 0)
+        stop = pending.get("stop")
+        risk = pending.get("risk_usdt")
+        if stop is not None and qty:
+            try:
+                risk = round(qty * abs(float(stop) - float(entry)), 2)
+            except Exception:
+                pass
+        local = {
+            "trade_id": pending.get("trade_id") or _cid("trd"),
+            "side": side, "qty": qty,
+            "entry": entry,
+            "opened_ms": opened_ms,
+            "opened_at": pending.get("opened_at") or
+                         dt.datetime.fromtimestamp(opened_ms / 1000).isoformat(timespec="seconds"),
+            "stop": stop, "tp": pending.get("tp"),
+            "leverage": int(pos.get("leverage") or pending.get("leverage") or 1),
+            "risk_usdt": risk,
+            "trade_risk_pct": pending.get("trade_risk_pct"),
+            "sl_order_id": pending.get("sl_order_id"),
+            "tp_order_id": pending.get("tp_order_id"),
+            "source": pending.get("source") or "ai",
+            "entry_mode": "maker",
+            "limit_px": pending.get("limit_px"),
+            "attached_tp_sl": True,
+            "open_reason": str(pending.get("open_reason") or ""),
+            "plan": pending.get("plan") or {},
+            "synced_at": dt.datetime.now().isoformat(timespec="seconds"),
+        }
+        ledger.save_position(local)
+        return local
+
+    def cancel_pending(self, reason: str = "") -> dict:
+        """撤销未成交的 Maker 开仓挂单（附带止盈止损会随主单一起撤销）。"""
+        pending = ledger.load_pending()
+        if not pending or str(pending.get("symbol") or "").upper() != self.symbol:
+            return {"executed": False, "kind": "NOOP", "note": "当前无挂单"}
+        note = ""
+        canceled_ok = True
+        try:
+            self.ex.cancel_order(self.symbol, int(pending.get("order_id") or 0))
+        except Exception as e:
+            canceled_ok = False
+            note = f"撤单返回异常（可能已成交/已撤）: {e}"
+        pos = self.ex.position(self.symbol)
+        if pos["qty"] <= 0 and not canceled_ok:
+            time.sleep(0.8)
+            pos = self.ex.position(self.symbol)
+        if pos["qty"] > 0:
+            ledger.clear_pending()
+            local = self._pending_to_local(pending, pos)
+            fixed = self._ensure_protection(local, pos)
+            return {"executed": True, "kind": "HOLD", "position": local,
+                    "note": "挂单已部分/全部成交，转为持仓" + (f"；{fixed}" if fixed else "")}
+        if not canceled_ok:
+            status, _ = self._pending_status(pending)
+            if status in ("NEW", "PARTIALLY_FILLED", "UNKNOWN"):
+                return {"executed": False, "kind": "NOOP",
+                        "note": f"撤单失败，挂单仍保留等待成交：{note}"}
+        ledger.clear_pending()
+        msg = "已撤销 Maker 开仓挂单" + (f"（{reason}）" if reason else "")
+        if note:
+            msg += f"；{note}"
+        return {"executed": True, "kind": "CANCEL", "note": msg}
 
     def _adopt_drift(self, local: dict, pos: dict) -> None:
         changed = False
@@ -135,7 +253,7 @@ class Broker:
         try:
             orders = self.ex.open_orders(self.symbol)
             types = {str(o.get("type") or "").upper() for o in orders}
-            if local.get("stop") and "STOP_MARKET" not in types and "TAKE_PROFIT_MARKET" not in types:
+            if local.get("stop") and not ({"STOP_MARKET", "OCO"} & types):
                 return "止损/止盈触发"
         except Exception:
             pass
@@ -244,20 +362,33 @@ class Broker:
         """Re-place missing protective orders after sync."""
         if not local.get("stop") and not local.get("tp"):
             return ""
-        try:
-            orders = self.ex.open_orders(self.symbol)
-        except Exception as e:
-            return f"查询挂单失败: {e}"
+        orders = None
+        for attempt in range(2):
+            try:
+                orders = self.ex.open_orders(self.symbol)
+            except Exception as e:
+                return f"查询挂单失败: {e}"
+            types = {
+                str(o.get("type") or "").upper()
+                for o in orders
+                if str(o.get("closePosition")).lower() == "true"
+            }
+            if "OCO" in types or ({"STOP_MARKET", "TAKE_PROFIT_MARKET"} <= types):
+                break
+            if attempt == 0:
+                time.sleep(1.0)
         types = {
             str(o.get("type") or "").upper()
-            for o in orders
+            for o in (orders or [])
             if str(o.get("closePosition")).lower() == "true"
         }
+        has_sl = bool({"STOP_MARKET", "OCO"} & types)
+        has_tp = bool({"TAKE_PROFIT_MARKET", "OCO"} & types)
         fixed = []
-        if local.get("stop") and "STOP_MARKET" not in types:
+        if local.get("stop") and not has_sl:
             self._place_sl(local, float(local["stop"]))
             fixed.append("止损")
-        if local.get("tp") and "TAKE_PROFIT_MARKET" not in types:
+        if local.get("tp") and not has_tp:
             self._place_tp(local, float(local["tp"]))
             fixed.append("止盈")
         return "补挂 " + "、".join(fixed) if fixed else ""
@@ -270,48 +401,118 @@ class Broker:
 
     def open_position(self, plan: dict, equity: float, price: float) -> dict:
         side = plan["action"]
+        if ledger.load_pending():
+            return {"executed": False, "kind": "NOOP", "note": "已有 Maker 开仓挂单等待成交，不重复下单"}
+        if not plan.get("tp") or not plan.get("stop"):
+            return {"executed": False, "kind": "OPEN", "note": "计划缺少止损/止盈，已拒绝开仓"}
+
         f = self._filters()
-        size = risk.position_size(equity, price, float(plan["stop"]),
+        e = self.cfg["execution"]
+        mode_cfg = str(e.get("entry_mode") or "maker").lower()
+        confidence = float(plan.get("confidence") or 0)
+        taker_min = float(e.get("taker_min_confidence") or 0.8)
+        entry_tol = float(e.get("entry_zone_tolerance_pct") or 1.5) / 100
+        low, high = plan.get("entry_low"), plan.get("entry_high")
+        zone_mid = ((float(low) + float(high)) / 2
+                    if low is not None and high is not None else price)
+        zone_near = abs(zone_mid / price - 1) <= entry_tol + 1e-12
+        if mode_cfg == "market":
+            mode = "market"
+        elif mode_cfg == "maker_only":
+            mode = "maker"
+        else:
+            # 默认 Maker 等更优价格；只有信号非常明确且入场区贴近现价才市价 Taker。
+            mode = "market" if (confidence >= taker_min and zone_near) else "maker"
+
+        stop = float(plan["stop"])
+        tp = float(plan["tp"])
+        limit_px = self._maker_price(side, plan, price) if mode == "maker" else None
+        if mode == "maker":
+            if side == "LONG" and not (stop < limit_px < tp and limit_px < price):
+                return {"executed": False, "kind": "OPEN",
+                        "note": f"Maker 挂单价 {limit_px} 与止损/止盈或现价位置不合法，已放弃"}
+            if side == "SHORT" and not (tp < limit_px < stop and limit_px > price):
+                return {"executed": False, "kind": "OPEN",
+                        "note": f"Maker 挂单价 {limit_px} 与止损/止盈或现价位置不合法，已放弃"}
+
+        entry_px = limit_px if mode == "maker" else price
+        size = risk.position_size(equity, entry_px, stop,
                                   float(plan["risk_pct"]), int(plan["leverage"]),
                                   f, float(self.cfg["risk"]["max_notional_pct"]))
         if not size:
             return {"executed": False, "kind": "OPEN",
                     "note": "仓位计算无效（止损/最小下单量/风险预算不足）"}
 
-        if not plan.get("tp") or not plan.get("stop"):
-            return {"executed": False, "kind": "OPEN", "note": "计划缺少止损/止盈，已拒绝开仓"}
-
-        self.ex.set_margin_type(self.symbol, self.cfg["execution"].get("margin_type", "CROSSED"))
+        self.ex.set_margin_type(self.symbol, e.get("margin_type", "CROSSED"))
         self.ex.set_leverage(self.symbol, int(plan["leverage"]))
 
         opened_ms = int(time.time() * 1000)
-        mode = str(self.cfg["execution"].get("entry_mode") or "market").lower()
         entry_note = ""
+        fill_px = limit_px
+        pos = None
         if mode == "maker":
-            resp, entry_note, fill_px = self._maker_open(side, size["qty"], plan, price)
+            resp, entry_note, limit_px, filled_qty, status = self._maker_open(
+                side, size["qty"], plan, price, limit_px=limit_px)
+            fill_px = limit_px
             if resp is None:
                 return {"executed": False, "kind": "OPEN", "note": entry_note}
+            if filled_qty > 0 and status != "FILLED":
+                # 部分成交：撤销剩余挂单，保护已成交部分。
+                try:
+                    self.ex.cancel_order(self.symbol, int(resp["orderId"]))
+                except Exception:
+                    pass
+            if status == "FILLED" or filled_qty > 0:
+                pos = self._wait_position_open(tries=4, delay=0.5)
+            if not pos or pos["side"] != side or pos["qty"] <= 0:
+                pending = {
+                    "trade_id": _cid("trd"),
+                    "symbol": self.symbol,
+                    "side": side, "qty": size["qty"],
+                    "entry": limit_px, "limit_px": limit_px,
+                    "stop": stop, "tp": tp,
+                    "opened_ms": opened_ms,
+                    "opened_at": dt.datetime.fromtimestamp(opened_ms / 1000).isoformat(timespec="seconds"),
+                    "leverage": int(plan["leverage"]),
+                    "risk_usdt": round(size["qty"] * abs(float(plan["stop"]) - limit_px), 2),
+                    "trade_risk_pct": plan.get("risk_pct"),
+                    "order_id": int(resp["orderId"]),
+                    "client_order_id": resp.get("clientOrderId"),
+                    "sl_order_id": None, "tp_order_id": None,
+                    "attached_tp_sl": True,
+                    "source": "ai",
+                    "entry_mode": "maker",
+                    "open_reason": str(plan.get("reason") or ""),
+                    "plan": {k: plan.get(k) for k in ("entry_low", "entry_high", "stop", "tp",
+                                                      "leverage", "risk_pct", "rr", "confidence",
+                                                      "hold_hours")},
+                    "created_at": dt.datetime.now().isoformat(timespec="seconds"),
+                }
+                ledger.save_pending(pending)
+                return {"executed": True, "kind": "OPEN", "pending": True,
+                        "note": entry_note, "order": resp, "position": pending}
+            fill_px = limit_px
         else:
             resp = self._market_open(side, size["qty"])
-            fill_px = None
-
-        pos = self._wait_position_open()
-        if not pos or pos["side"] != side or pos["qty"] <= 0:
-            return {"executed": False, "kind": "OPEN",
-                    "note": "开仓未确认成交（未发现持仓）", "order": resp}
+            pos = self._wait_position_open()
+            if not pos or pos["side"] != side or pos["qty"] <= 0:
+                return {"executed": False, "kind": "OPEN",
+                        "note": "开仓未确认成交（未发现持仓）", "order": resp}
 
         local = {
             "trade_id": _cid("trd"),
             "side": side, "qty": pos["qty"], "entry": pos.get("entry") or price,
             "opened_ms": opened_ms,
             "opened_at": dt.datetime.fromtimestamp(opened_ms / 1000).isoformat(timespec="seconds"),
-            "stop": None, "tp": None,
+            "stop": float(plan["stop"]) if mode == "maker" else None,
+            "tp": float(plan["tp"]) if mode == "maker" else None,
             "leverage": int(plan["leverage"]),
             "risk_usdt": round(pos["qty"] * abs(float(plan["stop"]) - (pos.get("entry") or price)), 2),
             "trade_risk_pct": plan.get("risk_pct"),
             "sl_order_id": None, "tp_order_id": None,
             "source": "ai",
             "entry_mode": mode, "limit_px": fill_px,
+            "attached_tp_sl": mode == "maker",
             "open_reason": str(plan.get("reason") or ""),
             "plan": {k: plan.get(k) for k in ("entry_low", "entry_high", "stop", "tp",
                                               "leverage", "risk_pct", "rr", "confidence",
@@ -319,7 +520,21 @@ class Broker:
         }
         ledger.save_position(local)
 
-        # Both TP and SL must be placed; otherwise flatten to avoid a naked position.
+        if mode == "maker":
+            # Maker 限价单成交时已附带止盈止损（OKX 自动激活为 OCO），这里确认并补挂缺失项。
+            try:
+                fixed = self._ensure_protection(local, pos)
+            except Exception as e:
+                note = f"Maker 成交后保护单补挂失败：{e}，"
+                flat = self._panic_close(local, note)
+                return {"executed": False, "kind": "OPEN",
+                        "note": note + ("已立即市价平仓" if flat else "且平仓失败，需人工处理")}
+            note = entry_note + (f"；{fixed}" if fixed else "；止盈止损已确认")
+            return {"executed": True, "kind": "OPEN", "note": note,
+                    "position": local, "size": size, "order": resp,
+                    "fill_price": pos.get("entry")}
+
+        # 市价开仓：必须同时挂好 TP 和 SL，否则立即平仓避免裸仓。
         tp_note = ""
         try:
             self._place_tp(local, float(plan["tp"]))
@@ -341,7 +556,7 @@ class Broker:
 
         parts = [x for x in (entry_note, tp_note) if x]
         if not parts:
-            parts = ["Maker 限价开仓" if mode == "maker" else "市价开仓"]
+            parts = ["市价开仓（信号非常明确）"]
         return {"executed": True, "kind": "OPEN",
                 "note": "，".join(parts + ["止损止盈已挂好"]),
                 "position": local, "size": size, "order": resp,
@@ -363,75 +578,85 @@ class Broker:
             return {"recovered_from": str(e)}
 
     def _maker_price(self, side: str, plan: dict, price: float) -> float:
-        """把现价推到入场区内、且不会立刻吃单的位置；越界则退回入场区边界。"""
-        e = self.cfg["execution"]
-        off = max(0.005, float(e.get("maker_offset_pct") or 0.05)) / 100
-        tol = float(e.get("entry_zone_tolerance_pct") or 1.5) / 100
-        low = plan.get("entry_low")
-        high = plan.get("entry_high")
-        if side == "LONG":
-            px = price * (1 - off)
-            if high is not None:
-                px = min(px, float(high))
-            if low is not None:
-                px = max(px, float(low))
-            px = max(px, price * (1 - tol))
-        else:
-            px = price * (1 + off)
-            if low is not None:
-                px = max(px, float(low))
-            if high is not None:
-                px = min(px, float(high))
-            px = min(px, price * (1 + tol))
-        return self.ex.round_price(px, self._filters()["tick"])
+        """更优的 Maker 挂单价：LONG 挂 entry_low、SHORT 挂 entry_high，等价格回来成交。"""
+        tick = self._filters()["tick"]
+        raw = risk.maker_entry_price(side, plan, price, self.cfg)
+        if tick > 0:
+            # LONG 向下取整更便宜，SHORT 向上取整更优；同时保持被动一侧。
+            steps = math.floor(raw / tick + 1e-9) if side == "LONG" else math.ceil(raw / tick - 1e-9)
+            px = self.ex.round_price(steps * tick, tick)
+            if side == "LONG" and px >= price:
+                px = self.ex.round_price(px - tick, tick)
+            if side == "SHORT" and px <= price:
+                px = self.ex.round_price(px + tick, tick)
+            return px
+        return self.ex.round_price(raw, tick)
 
-    def _maker_open(self, side: str, qty: float, plan: dict, price: float):
-        """只做 Maker 的开仓：挂限价等待成交，未成交按配置撤单或退市价。
+    def _maker_open(self, side: str, qty: float, plan: dict, price: float,
+                    limit_px: float | None = None):
+        """只做 Maker 的开仓：挂 post_only 限价单并附带止盈止损，不追 taker。
 
-        返回 (订单或 None, 说明, 挂单价)。None 表示本轮不开仓。
+        不等待成交、不自动撤单/改市价；未成交则挂单留在交易所等待成交。
+        返回 (订单或 None, 说明, 挂单价, 已成交量, 状态)。
         """
         e = self.cfg["execution"]
-        px = self._maker_price(side, plan, price)
-        wait = max(1.0, float(e.get("maker_wait_sec") or 40))
-        try:
-            resp = self.ex.limit_order(
-                self.symbol, self._open_side_enum(side), qty, px, post_only=True,
-                position_side=self._position_side(side), cid=_cid("openm"),
-            )
-        except Exception as err:
-            if not e.get("maker_reject_fallback", True):
-                return None, f"Maker 挂单被交易所拒绝（{err}），本轮放弃开仓", px
-            resp, note = self._market_fallback(side, qty, f"Maker 挂单被拒（{err}）")
-            return resp, note, px
+        px = limit_px if limit_px is not None else self._maker_price(side, plan, price)
+        tick = self._filters()["tick"]
+        working_type = str(e.get("working_type") or "MARK_PRICE")
+        stop = float(plan["stop"])
+        tp = float(plan["tp"])
+        resp = None
+        last_err = None
+        for attempt in range(2):
+            cid = _cid("openm")
+            try:
+                resp = self.ex.limit_order(
+                    self.symbol, self._open_side_enum(side), qty, px, post_only=True,
+                    position_side=self._position_side(side), cid=cid,
+                    stop_price=stop, tp_price=tp, working_type=working_type,
+                )
+                break
+            except Exception as err:
+                last_err = err
+                code = str(getattr(err, "code", "") or "")
+                if code == "NET" or "请求失败" in str(err):
+                    # 网络异常结果不确定：先查是否其实已挂出，绝不盲目重下重复单。
+                    try:
+                        for o in self.ex.open_orders(self.symbol):
+                            if str(o.get("clientOrderId") or o.get("clOrdId") or "") == cid:
+                                resp = {"orderId": o.get("orderId"), "clientOrderId": cid}
+                                break
+                    except Exception:
+                        pass
+                    if resp is None:
+                        return None, f"Maker 挂单网络异常，未确认是否挂出，请先核对：{err}", px, 0.0, "UNKNOWN"
+                    break
+                if attempt == 0:
+                    # post_only 可能因价格穿越被拒：把价格再挂被动一点重试一次，不转市价。
+                    nudge = 0.001
+                    px = self.ex.round_price(
+                        px * (1 - nudge) if side == "LONG" else px * (1 + nudge), tick)
+                    time.sleep(0.4)
+        if resp is None:
+            return None, f"Maker 限价挂单失败（只做Maker，不追taker）：{last_err}", px, 0.0, "REJECTED"
 
         if resp.get("orderId") is None:
-            return None, "交易所未返回挂单号，本轮不再重复下单，请先核对持仓", px
+            return None, "交易所未返回挂单号，本轮不再重复下单，请先核对持仓", px, 0.0, "UNKNOWN"
         oid = int(resp["orderId"])
-        filled = 0.0
-        deadline = time.time() + wait
-        while time.time() < deadline:
-            try:
-                st = self.ex.order_fill(self.symbol, oid)
-            except Exception:
-                time.sleep(1.0)
-                continue
-            filled = float(st.get("filled") or 0)
-            if st.get("status") == "FILLED":
-                return resp, f"Maker 限价 {px} 已成交 {filled} {config.unit()}", px
-            if st.get("status") in ("CANCELED", "REJECTED", "EXPIRED"):
-                break
-            time.sleep(1.0)
-
+        # 不要求立即成交：只短暂确认是否已成交，其余时间挂单留在交易所。
+        time.sleep(0.6)
         try:
-            self.ex.cancel_order(self.symbol, oid)
+            st = self.ex.order_fill(self.symbol, oid)
+            status = str(st.get("status") or "NEW").upper()
+            filled = float(st.get("filled") or 0)
         except Exception:
-            pass
-        if filled > 0:
-            return resp, f"Maker 限价 {px} 部分成交 {filled} {config.unit()}，剩余已撤", px
-        if str(e.get("maker_unfilled") or "cancel").lower() == "market":
-            resp, note = self._market_fallback(side, qty, f"Maker 限价 {px} {int(wait)}s 未成交")
-            return resp, note, px
-        return None, f"Maker 限价 {px} 在 {int(wait)}s 内未成交，已撤单，本轮不开仓", px
+            status, filled = "NEW", 0.0
+        if status == "FILLED":
+            return resp, f"Maker 限价 {px} 已成交 {filled} {config.unit()}，止盈止损已附带", px, filled, status
+        if status in ("CANCELED", "REJECTED", "EXPIRED"):
+            return None, f"Maker 限价 {px} 下单后立即失效（{status}）", px, filled, status
+        note = f"Maker 限价挂单 @{px} 已挂出（未成交，等待成交；止盈止损已附带）"
+        return resp, note, px, filled, status
 
     def _market_fallback(self, side: str, qty: float, why: str):
         try:
@@ -618,8 +843,96 @@ class Broker:
 
     # ------------------------------------------------------------ 决策分派
 
+    def _reprice_pending(self, plan: dict, equity: float, price: float,
+                         pending: dict) -> dict | None:
+        """若 AI 给出明显更优的挂单点，撤旧单并按新价重挂；否则返回 None 保持原挂单。"""
+        if not plan.get("stop") or not plan.get("tp"):
+            return None
+        try:
+            status, _ = self._pending_status(pending)
+        except Exception:
+            status = "UNKNOWN"
+        if status != "NEW":
+            return None
+        pos = self.ex.position(self.symbol)
+        if pos["qty"] > 0:
+            return None
+        old_px = float(pending.get("limit_px") or 0)
+        if old_px <= 0:
+            return None
+        new_px = self._maker_price(plan["action"], plan, price)
+        min_move = float(self.cfg["execution"].get("maker_reprice_min_pct") or 0.2) / 100
+        if plan["action"] == "LONG":
+            better = new_px < old_px * (1 - min_move)
+        else:
+            better = new_px > old_px * (1 + min_move)
+        if not better:
+            return None
+        stop, tp = float(plan["stop"]), float(plan["tp"])
+        if plan["action"] == "LONG" and not (stop < new_px < tp and new_px < price):
+            return None
+        if plan["action"] == "SHORT" and not (tp < new_px < stop and new_px > price):
+            return None
+
+        oid = int(pending.get("order_id") or 0)
+        try:
+            self.ex.cancel_order(self.symbol, oid)
+        except Exception as err:
+            time.sleep(0.4)
+            pos2 = self.ex.position(self.symbol)
+            if pos2["qty"] > 0:
+                ledger.clear_pending()
+                local = self._pending_to_local(pending, pos2)
+                fixed = self._ensure_protection(local, pos2)
+                return {"executed": False, "kind": "HOLD", "position": local,
+                        "note": "旧挂单已成交，转为持仓" + (f"；{fixed}" if fixed else "")}
+            try:
+                st2, _ = self._pending_status(pending)
+            except Exception:
+                st2 = "UNKNOWN"
+            if st2 == "NEW":
+                return {"executed": False, "kind": "NOOP",
+                        "note": f"旧挂单撤单失败，保留原挂单 @{old_px}: {err}"}
+            if st2 in ("CANCELED", "REJECTED", "EXPIRED"):
+                ledger.clear_pending()
+            else:
+                return {"executed": False, "kind": "NOOP",
+                        "note": f"旧挂单撤单结果不确定，保留记录等待同步: {err}"}
+        else:
+            time.sleep(0.3)
+            pos2 = self.ex.position(self.symbol)
+            if pos2["qty"] > 0:
+                ledger.clear_pending()
+                local = self._pending_to_local(pending, pos2)
+                fixed = self._ensure_protection(local, pos2)
+                return {"executed": False, "kind": "HOLD", "position": local,
+                        "note": "旧挂单在改价前已成交，转为持仓" + (f"；{fixed}" if fixed else "")}
+            ledger.clear_pending()
+
+        res = self.open_position(plan, equity, price)
+        if res.get("executed") and res.get("pending"):
+            res["note"] = f"已撤销旧挂单 @{old_px}，改挂更优价 {new_px}；{res.get('note') or ''}"
+            res["repriced"] = True
+        return res
+
     def execute(self, plan: dict, equity: float, price: float, current_side: str) -> dict:
         target = plan["action"]
+        pending = ledger.load_pending()
+        if pending and str(pending.get("symbol") or "").upper() == self.symbol:
+            if current_side == "FLAT" and target == pending.get("side"):
+                repriced = self._reprice_pending(plan, equity, price, pending)
+                if repriced is not None:
+                    return repriced
+                return {"executed": False, "kind": "NOOP",
+                        "note": f"已有 {target} Maker 挂单 @{pending.get('limit_px')} 等待成交，不重复下单"}
+            if current_side == "FLAT" and target == "FLAT":
+                return self.cancel_pending("AI 决策转为空仓")
+            if current_side == "FLAT" and target in ("LONG", "SHORT"):
+                canceled = self.cancel_pending(f"AI 决策反手为 {target}，撤销原挂单")
+                if canceled.get("position"):
+                    # 原挂单已成交，转为持仓处理
+                    return {"executed": False, "kind": "HOLD", "note": canceled.get("note"),
+                            "position": canceled.get("position")}
         if current_side == "FLAT" and target == "FLAT":
             return {"executed": False, "kind": "NOOP", "note": "空仓观望"}
         if current_side == "FLAT":

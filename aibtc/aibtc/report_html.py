@@ -93,14 +93,21 @@ def _exec_card(exec_result: dict, plan: dict, position: dict, local: dict | None
     if kind in ("OPEN", "REVERSE") and exec_result.get("executed"):
         side = p.get("side") or plan.get("action")
         color = RED if side == "LONG" else GREEN
-        verb = "新开" if kind == "OPEN" else "反手"
+        is_pending = bool(exec_result.get("pending") or p.get("order_id"))
+        if is_pending:
+            verb = "挂单" + SIDE_CN.get(side, side)
+            side_txt = ""
+        else:
+            verb = "新开" if kind == "OPEN" else "反手"
+            side_txt = " " + SIDE_CN.get(side, side)
         head = (f'<div style="font-size:30px;font-weight:800;color:{color};letter-spacing:2px">'
-                f'{verb}{SIDE_CN.get(side, side)} {config.symbol()} · {p.get("leverage") or plan.get("leverage")}x</div>')
+                f'{verb}{side_txt} {config.symbol()} · {p.get("leverage") or plan.get("leverage")}x</div>')
+        price_label = "挂单价" if is_pending else "成交"
         body = f"""
 <table width="100%" cellpadding="0" cellspacing="0" style="margin-top:10px">
 <tr>
   <td style="padding:6px 0;font-size:13px">数量 <b>{p.get('qty')}</b> {config.unit()}</td>
-  <td style="padding:6px 0;font-size:13px">成交 <b>{p.get('entry')}</b></td>
+  <td style="padding:6px 0;font-size:13px">{price_label} <b>{p.get('entry')}</b></td>
   <td style="padding:6px 0;font-size:13px">止损 <b style="color:{GREEN}">{p.get('stop') or plan.get('stop')}</b></td>
   <td style="padding:6px 0;font-size:13px">止盈 <b style="color:{RED}">{p.get('tp') or plan.get('tp')}</b></td>
 </tr>
@@ -111,7 +118,7 @@ def _exec_card(exec_result: dict, plan: dict, position: dict, local: dict | None
   <td style="padding:6px 0;font-size:13px">预计持有 <b>{plan.get('hold_hours') or '-'}h</b></td>
 </tr>
 </table>
-<div style="font-size:12px;color:{GREY};margin-top:8px">保护单：止损/止盈已挂交易所侧（closePosition），任务中断仍有效。{esc(note)}</div>"""
+<div style="font-size:12px;color:{GREY};margin-top:8px">{"保护单：止盈/止损已随 Maker 挂单附带，成交后自动激活为 OCO；未成交不追价。" if is_pending else "保护单：止损/止盈已挂交易所侧（closePosition），任务中断仍有效。"}{esc(note)}</div>"""
     elif kind == "CLOSE" and exec_result.get("executed"):
         pnl = tr.get("pnl_usdt")
         color = _pnl_color(pnl)

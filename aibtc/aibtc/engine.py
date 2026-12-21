@@ -180,7 +180,7 @@ def run(use_mail: bool = True, use_ai: bool = True, force: bool = False) -> dict
 
 def _run_inner(cfg: dict, use_mail: bool, use_ai: bool, force: bool) -> dict:
     now = dt.datetime.now()
-    # If local state has an open position, manage that symbol first (do not orphan it).
+    # If local state has an open position or pending entry, manage that symbol first (do not orphan it).
     try:
         import json as _json
         _pp = config.ROOT / "state" / "position.json"
@@ -190,6 +190,12 @@ def _run_inner(cfg: dict, use_mail: bool, use_ai: bool, force: bool) -> dict:
             if _psym and float(_pl.get("qty") or 0) > 0:
                 config.set_runtime_symbol(_psym)
                 cfg["symbol"] = _psym
+        _pend = ledger.load_pending()
+        if _pend:
+            _pendsym = config._norm_symbol(_pend.get("symbol"))
+            if _pendsym:
+                config.set_runtime_symbol(_pendsym)
+                cfg["symbol"] = _pendsym
     except Exception:
         pass
     ex = exchange.create()
@@ -207,7 +213,7 @@ def _run_inner(cfg: dict, use_mail: bool, use_ai: bool, force: bool) -> dict:
             _log(f"tuner: mode={tune_result.get('mode')} changed={len((tune_result.get('changed') or {}))}")
             # reload config so tuned env applies this run
             cfg = config.load()
-            mode = config.mode(cfg)
+            mode = config.trading_mode(cfg)
             agg = config.is_aggressive(cfg)
     except Exception as e:
         _log(f"tuner failed: {e}")
@@ -218,10 +224,17 @@ def _run_inner(cfg: dict, use_mail: bool, use_ai: bool, force: bool) -> dict:
         account = ex.account()
         sync = broker.sync(read_only=not trading)
         position, local, sync_events = sync["position"], sync["local"], sync["events"]
-        _log(f"sync: pos {position['side']} {position['qty']} events {len(sync_events)}")
-        # Dynamic symbol selection (only when flat): pick highest-compounding candidate.
+        pending = sync.get("pending")
+        _log(f"sync: pos {position['side']} {position['qty']} pending {bool(pending)} events {len(sync_events)}")
+        # Dynamic symbol selection (only when flat and no pending entry order).
         snap_universe = {"symbol": config.symbol(), "reason": "not-picked", "candidates": []}
-        try:
+        if pending:
+            snap_universe = {"symbol": config.symbol(), "reason": "keep-current-pending-order",
+                             "candidates": [], "selected": config.symbol()}
+            broker = broker_mod.Broker(ex, cfg, symbol=config.symbol())
+            broker.dual = ex.dual_side()
+        else:
+          try:
             pick = universe.pick(ex, cfg, current_symbol=config.symbol(), position_side=position.get("side", "FLAT"))
             cands = [pick.get("symbol")] + [c.get("symbol") for c in (pick.get("candidates") or [])]
             chosen = None
@@ -258,13 +271,14 @@ def _run_inner(cfg: dict, use_mail: bool, use_ai: bool, force: bool) -> dict:
                 broker.dual = ex.dual_side()
                 sync = broker.sync(read_only=not trading)
                 position, local, sync_events = sync["position"], sync["local"], sync["events"]
+                pending = sync.get("pending")
             else:
                 # keep current but ensure broker matches
                 config.set_runtime_symbol(target)
                 broker = broker_mod.Broker(ex, cfg, symbol=target)
             snap_universe = pick
             snap_universe["selected"] = target
-        except Exception as e:
+          except Exception as e:
             config.set_runtime_symbol(cfg.get("symbol") or "BTCUSDT")
             broker = broker_mod.Broker(ex, cfg, symbol=config.symbol())
             snap_universe = {"symbol": config.symbol(), "reason": f"pick_failed:{e}", "candidates": []}
@@ -291,7 +305,10 @@ def _run_inner(cfg: dict, use_mail: bool, use_ai: bool, force: bool) -> dict:
             else:
                 day["halted"] = True
                 ledger.save_day(day)
-                exec_result = {"executed": False, "kind": "HALTED", "note": "daily loss limit hit"}
+                if ledger.load_pending():
+                    exec_result = broker.cancel_pending("daily loss limit hit, cancel pending entry")
+                else:
+                    exec_result = {"executed": False, "kind": "HALTED", "note": "daily loss limit hit"}
 
     agg = config.is_aggressive(cfg)
     snap = snapshot(light=agg)

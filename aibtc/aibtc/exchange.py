@@ -267,7 +267,9 @@ class BinanceFutures:
 
     def limit_order(self, symbol: str, side: str, qty: float, price: float,
                     post_only: bool = True, position_side: str | None = None,
-                    cid: str | None = None) -> dict:
+                    cid: str | None = None, stop_price: float | None = None,
+                    tp_price: float | None = None,
+                    working_type: str = "MARK_PRICE") -> dict:
         """限价单。post_only=True 用 GTX（只做 Maker，会立刻吃单则被交易所拒绝）。"""
         tif = "GTX" if post_only else "GTC"
         p = {"symbol": symbol, "side": side.upper(), "type": "LIMIT", "timeInForce": tif,

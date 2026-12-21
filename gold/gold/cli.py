@@ -61,6 +61,7 @@ def cmd_review(args) -> int:
 
 
 def cmd_ai(args) -> int:
+    config.load()  # 先加载 .env，否则 .env 里的 Key 读不到，会误报“未配置”
     provs = ai._providers()
     if not provs:
         print("未配置 AI_API_KEY / AI_FALLBACK_KEY（检查本目录 .env）")

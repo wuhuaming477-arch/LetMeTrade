@@ -20,10 +20,13 @@
     "entry_zone_tolerance_pct": 1.5,
     "protect_update_min_pct": 0.3,
     "entry_mode": "maker",
+    "taker_min_confidence": 0.8,
+    "maker_entry_tolerance_pct": 3.0,
     "maker_offset_pct": 0.05,
     "maker_wait_sec": 40,
-    "maker_unfilled": "cancel",
-    "maker_reject_fallback": true
+    "maker_unfilled": "keep",
+    "maker_reject_fallback": false,
+    "maker_reprice_min_pct": 0.2
   },
   "ai": {
     "recent_trades": 10,
@@ -64,7 +67,7 @@
   },
   "aggressive": {
     "risk": {
-      "risk_pct_per_trade": 2.5,
+      "risk_pct_per_trade": 20.0,
       "max_risk_pct": 5.0,
       "max_leverage": 20,
       "min_stop_pct": 0.2,
@@ -76,10 +79,15 @@
       "cooldown_min": 0
     },
     "execution": {
-      "entry_mode": "market",
+      "entry_mode": "maker",
+      "taker_min_confidence": 0.8,
+      "maker_entry_tolerance_pct": 3.0,
+      "maker_offset_pct": 0.05,
       "entry_zone_tolerance_pct": 0.8,
       "protect_update_min_pct": 0.1,
-      "maker_unfilled": "market",
+      "maker_unfilled": "keep",
+      "maker_reject_fallback": false,
+      "maker_reprice_min_pct": 0.2,
       "compound": true,
       "compound_factor": 1.0,
       "arbitrage": true,

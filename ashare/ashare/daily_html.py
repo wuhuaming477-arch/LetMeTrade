@@ -178,6 +178,8 @@ def _positions(rows: list[dict]) -> str:
     if not rows:
         return _section("持仓核对", '<div style="font-size:13px;color:#111827">当前空仓</div>')
     trs = []
+    label = rows[0].get("price_label", "现价")
+    as_of = rows[0].get("as_of") or ""
     for p in rows:
         color = RED if p["pnl"] >= 0 else GREEN
         trs.append(
@@ -194,10 +196,15 @@ def _positions(rows: list[dict]) -> str:
         )
     body = f"""
 <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">
-<tr>{_th("标的")}{_th("持股", "right")}{_th("成本", "right")}{_th("现价", "right")}{_th("浮盈", "right")}{_th("市值", "right")}{_th("占比", "right")}{_th("可卖(T+1)", "right")}</tr>
+<tr>{_th("标的")}{_th("持股", "right")}{_th("成本", "right")}{_th(label, "right")}{_th("浮盈", "right")}{_th("市值", "right")}{_th("占比", "right")}{_th("可卖(T+1)", "right")}</tr>
 {''.join(trs)}
 </table>"""
-    return _section("持仓核对", body, "可卖数量为今日可卖上限，T+1 买入部分不可卖")
+    note = "可卖数量为今日可卖上限，T+1 买入部分不可卖"
+    if label == "昨收":
+        note += f"；当前为盘前/非交易时段，上表价格是上一交易日收盘价（行情时间 {as_of or '未知'}），不是今日现价"
+    elif as_of:
+        note += f"；行情时间 {as_of}"
+    return _section("持仓核对", body, note)
 
 
 def _settled(records: list[dict], stats: dict | None = None) -> str:
@@ -469,10 +476,15 @@ def render(snap: dict, d: dict) -> str:
     label, color = ACTION_STYLE[d["action"]]
     pos_pct = snap["position_pct"]
     source = d.get("source") or "-"
+    tail = f"生成 {snap['generated_at']} ｜ {snap['session']} ｜ 结论来源 {esc(source)}"
+    if snap.get("quote_as_of"):
+        tail += f" ｜ 行情 {snap['quote_as_of']}"
+        if not snap.get("quote_live"):
+            tail += "（昨收，未开盘）"
     header = f"""
 <div style="font-size:12px;color:{GREY};letter-spacing:2px">ASHARE DAILY DISCIPLINE</div>
 <div style="font-size:24px;font-weight:800;color:#111827;margin:6px 0 4px 0">每日交易指令 · {snap['today']}</div>
-<div style="font-size:12px;color:{GREY}">生成 {snap['generated_at']} ｜ {snap['session']} ｜ 结论来源 {esc(source)}</div>
+<div style="font-size:12px;color:{GREY}">{tail}</div>
 """
 
     account = f"""
